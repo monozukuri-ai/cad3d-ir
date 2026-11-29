@@ -10,17 +10,21 @@ Document metadata (internal version, configuration names, custom properties,
 units) and the saved preview image come from sldkit's bounded metadata parse.
 
 Assemblies are placed from what the file stores. The display stream keeps one
-record per component instance ahead of that instance's face tables, and the
-component list carries each instance's `swTransform`; the adapter joins the
-two and emits one glTF node per instance with its transform. On a four-valve
-FESTO manifold this reproduced the STEP export of the same assembly within a
-tenth of a millimetre (see `cad3d_ir_sldprt.assembly`). Assemblies saved by
-SOLIDWORKS 2023 and later keep the tables in `FaceTessellations` sections
+record per component instance, at every nesting level, with the instance's
+placement in the assembly and the document and configuration it refers to.
+The face tables follow the first instance of a document and configuration
+only, so the adapter assigns each table to the record before it, lets the
+later instances display the tables of the first one, and emits one glTF node
+per instance with the placement of its record (repeated components share one
+glTF mesh). The component tree the file carries says which components are
+hidden or suppressed. On a four-valve FESTO manifold this reproduced the STEP
+export of the same assembly within a tenth of a millimetre, with every point
+of the STEP surface covered (see `cad3d_ir_sldprt.assembly`). Assemblies saved
+by SOLIDWORKS 2023 and later keep the tables in `FaceTessellations` sections
 instead, one per referenced part, with a directory of occurrences; sldkit
 0.3.3 returns that directory and the adapter places every occurrence from it,
-including repeated parts (which share one glTF mesh) and nested occurrences,
-whose sub-assembly transforms are composed from the component tree the file
-carries.
+including repeated parts and nested occurrences, whose sub-assembly
+transforms are composed from the component tree.
 
 The result is what SOLIDWORKS showed on screen when the file was saved: every
 visible face at the saved image quality, face outlines as edges, saved face
@@ -80,13 +84,13 @@ that the display stream or the `FaceTessellations` directory records becomes
 its own `part` product with a configuration and (when it has geometry) a
 body, and the root configuration owns one `Occurrence` per instance with the
 component transform in package millimetres (`visible=False` for hidden
-components; suppressed components are left out). Nested occurrences of a
-`FaceTessellations` assembly are named `<sub>-<m>/<name>-<n>` and carry the
-composed transform. Face tables that cannot be joined to a placed instance
-(nested subassemblies of a `DisplayLists` assembly, occurrences missing from
-the component tree, unmatched records) stay at their stored coordinates in a
-root body and are reported. `metadata.placement_source` tells which layout
-the file used.
+components; suppressed components are left out). Nested occurrences are
+named `<sub>-<m>/<name>-<n>` and carry their placement in the root assembly.
+Face tables that cannot be joined to a placed instance (a record without a
+readable placement and without an entry in the component tree, tables ahead
+of the first record) stay at their stored coordinates in a root body and are
+reported. `metadata.placement_source` tells which layout the file used, and
+the bounds of the visualization are those of the placed assembly.
 
 The GLB has one shared vertex set in millimetres, one TRIANGLES primitive per
 saved colour whose `extras.ranges` list `[pick_id, first_index, index_count]`
@@ -128,10 +132,11 @@ include_preview=True, limit_profile="service")`:
 | `SLDPRT_DISPLAY_STREAM_UNREADABLE` | warning | A display stream could not be decoded; the others are kept. |
 | `SLDPRT_DISPLAY_ENCODING_UNSUPPORTED` | warning | The display stream uses an encoding sldkit does not decode (older `__Zip` streams). |
 | `SLDPRT_VERTEX_BUDGET_EXCEEDED` | warning | The limit profile stopped packing vertices; the mesh is partial. |
-| `SLDASM_PLACEMENT_FROM_COMPONENT_TRANSFORMS` | info | Component instances were placed with the assembly's stored `swTransform` values; `details.source` is `display_lists` or `face_tessellations` and `details.nested` counts nested occurrences placed through the component tree. |
+| `SLDASM_PLACEMENT_FROM_COMPONENT_TRANSFORMS` | info | Component instances were placed with the placements the assembly stores: those of the instance records for `details.source` `display_lists`, the `swTransform` values of the component tree for `face_tessellations`. `details.nested` counts the placed instances inside sub-assemblies and `details.repeated` those that display the tables of an earlier instance of the same document. |
 | `SLDASM_PLACEMENT_BY_TREE_ORDER` | warning | `FaceTessellations` occurrences whose saved names match no component (the components were renamed after the display data was saved) were placed by their position in the component tree; only when the directory lists exactly the tree's part occurrences in order. |
-| `SLDASM_PLACEMENT_UNRESOLVED` | warning | Some face tables could not be joined to a placed instance (nested subassemblies, unmatched records); they stay at stored coordinates. |
+| `SLDASM_PLACEMENT_UNRESOLVED` | warning | Some face tables could not be joined to a placed instance (no readable placement, unmatched records); they stay at stored coordinates. |
 | `SLDASM_COMPONENTS_SKIPPED` | info | Hidden and suppressed component instances are left out of the visualization. |
+| `SLDASM_COMPONENTS_WITHOUT_DISPLAY` | warning | Components that are neither hidden nor suppressed have no display data in the assembly (no instance of their document was saved with tables); they are missing from the visualization. |
 | `SLDPRT_ASSEMBLY_PLACEMENT_UNVERIFIED` | warning | Only when nothing could be placed: the stored display tables are shown as they are. |
 | `SLDPRT_PREVIEW_ONLY` | warning | No display mesh could be read; only the preview image and metadata are available. |
 | `SLDPRT_PREVIEW_UNREADABLE` | warning | The saved preview image could not be extracted or decoded. |
@@ -148,11 +153,12 @@ Other `display.*` diagnostics from sldkit are passed through as
   display stream uses the `__ZLB` encoding yield meshes. OLE2 parts with the
   older `__Zip` encoding yield the preview image and metadata only.
 - Drawings (`.SLDDRW`) are rejected. `DisplayLists` assemblies (saved before
-  SOLIDWORKS 2023) are placed one level deep: nested subassemblies keep their
-  stored coordinates and are reported, because their instance paths are not
-  in the top-level component list. `FaceTessellations` assemblies place
-  nested occurrences through `swXmlContents/COMPINSTANCETREE`; an occurrence
-  whose chain is missing there stays at its stored coordinates.
+  SOLIDWORKS 2023) are placed at every nesting level from their instance
+  records; without the component tree (some older files carry none) hidden
+  components cannot be told apart and are shown. `FaceTessellations`
+  assemblies place nested occurrences through
+  `swXmlContents/COMPINSTANCETREE`; an occurrence whose chain is missing there
+  stays at its stored coordinates.
 - Components that the file saved without tables (hidden, suppressed or
   lightweight at save time) have no geometry here; the sections save no
   colours, so these assemblies use the default face colour.

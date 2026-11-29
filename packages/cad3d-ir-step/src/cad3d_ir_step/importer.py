@@ -2,18 +2,29 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
-from cad3d_ir import ImportDiagnostic, ImportResult, SourceDocument, validate_package
+from cad3d_ir import (
+    ImportDiagnostic,
+    ImportResult,
+    SourceDependency,
+    SourceDocument,
+    validate_package,
+)
 from cad3d_ir.constants import CURRENT_IR_VERSION
 from cad3d_ir.importers import ImportOptions
 from cad3d_ir.io import ResourceWriter
 from OCP.IFSelect import IFSelect_RetDone
 from OCP.Interface import Interface_Static
 from OCP.Standard import Standard_Failure
+from OCP.StepAP214 import StepAP214_AppliedExternalIdentificationAssignment
+from OCP.StepBasic import StepBasic_DocumentFile, StepBasic_SourceItem
 from OCP.STEPCAFControl import STEPCAFControl_Reader
+from OCP.STEPConstruct import STEPConstruct_ExternRefs
 from OCP.STEPControl import STEPControl_Controller
+from OCP.TCollection import TCollection_HAsciiString
 from OCP.TColStd import TColStd_SequenceOfAsciiString
 
 from cad3d_ir_step.errors import (
@@ -23,7 +34,9 @@ from cad3d_ir_step.errors import (
 )
 from cad3d_ir_step.header import inspect_step_header
 from cad3d_ir_step.xde import (
+    XdeTransfer,
     hash_file,
+    make_id,
     map_xde,
     mesh_settings_from,
     package_statistics,
@@ -32,6 +45,9 @@ from cad3d_ir_step.xde import (
     unsupported_feature_diagnostics,
 )
 
+_EXTERNAL_REFERENCE_SAMPLE = 50
+_PATH_SEPARATORS = re.compile(r"[\\/]")
+
 
 def _sequence_values(sequence: Any) -> tuple[str, ...]:
     return tuple(
@@ -39,7 +55,76 @@ def _sequence_values(sequence: Any) -> tuple[str, ...]:
     )
 
 
-def _transfer_step(path: Path, document: Any) -> tuple[str, ...]:
+def _text(value: Any) -> str:
+    """The text of an OCCT string handle; an unset handle is the empty string."""
+    return "" if value is None else value.ToCString().strip()
+
+
+def _source_identifier(source: Any) -> str:
+    """The identifier (a location or file name) of an ``EXTERNAL_SOURCE``."""
+    if source is None:
+        return ""
+    item = source.SourceId()
+    if item.IsNull():
+        return ""
+    string = getattr(item.Value(), "String", None)
+    return (string() or "").strip() if string is not None else ""
+
+
+def _disable_external_references(reader: Any) -> tuple[str, ...]:
+    """Blank the external file names of a read STEP model; return what they were.
+
+    A STEP file can keep the geometry of its products in other files and name
+    them (AP214 external references). OCCT opens every such file while it
+    transfers the model, relative to the directory of the file being read or
+    wherever an absolute or ``..`` path points, and has no switch for it. The
+    names are therefore taken out of the in-memory model between the read and
+    the transfer, so the importer reads the one file it was given and nothing
+    the file points to. The names are read from the entities themselves:
+    asking OCCT for them would already probe the file system.
+    """
+    session = reader.Reader().WS()
+    references = STEPConstruct_ExternRefs(session)
+    references.LoadExternRefs()
+    if references.NbExternRefs() == 0:
+        return ()
+
+    model = session.Model()
+    assigned: list[str] = []
+    documents: list[str] = []
+    for index in range(1, model.NbEntities() + 1):
+        entity = model.Value(index)
+        if isinstance(entity, StepAP214_AppliedExternalIdentificationAssignment):
+            source = entity.Source()
+            assigned.append(_text(entity.AssignedId()) or _source_identifier(source))
+            entity.SetAssignedId(TCollection_HAsciiString(""))
+            if source is not None:
+                source.SetSourceId(StepBasic_SourceItem())
+        elif isinstance(entity, StepBasic_DocumentFile):
+            documents.append(_text(entity.Id()) or _text(entity.Name()))
+            entity.SetId(TCollection_HAsciiString(""))
+            entity.SetName(TCollection_HAsciiString(""))
+
+    # Ask OCCT what it would open now; an empty name is skipped by its transfer.
+    remaining = STEPConstruct_ExternRefs(session)
+    remaining.LoadExternRefs()
+    if any(
+        remaining.FileName(index) for index in range(1, remaining.NbExternRefs() + 1)
+    ):
+        raise StepReadError(
+            "the STEP file names external files in a form that could not be "
+            "disabled; it was not transferred"
+        )
+    names = assigned if any(assigned) else documents
+    return tuple(dict.fromkeys(name for name in names if name))
+
+
+def _file_name(reference: str) -> str:
+    """The last path component of a declared reference (either separator)."""
+    return _PATH_SEPARATORS.split(reference.rstrip("\\/"))[-1] or reference
+
+
+def _transfer_step(path: Path, document: Any) -> XdeTransfer:
     STEPControl_Controller.Init_s()
     # AP242 tessellated geometry (TRIANGULATED_FACE etc.) becomes faces that
     # carry a triangulation and no surface. OCCT 7.9 reads it by default; set
@@ -57,6 +142,7 @@ def _transfer_step(path: Path, document: Any) -> tuple[str, ...]:
     status = reader.ReadFile(str(path))
     if status != IFSelect_RetDone:
         raise StepReadError(f"OCCT failed to read STEP file ({status}): {path}")
+    external_references = _disable_external_references(reader)
 
     lengths = TColStd_SequenceOfAsciiString()
     angles = TColStd_SequenceOfAsciiString()
@@ -69,7 +155,10 @@ def _transfer_step(path: Path, document: Any) -> tuple[str, ...]:
     reader.ChangeReader().SetSystemLengthUnit(1.0)
     if not reader.Transfer(document):
         raise StepReadError(f"OCCT failed to transfer STEP data into XDE: {path}")
-    return source_length_units
+    return XdeTransfer(
+        source_length_units=source_length_units,
+        external_references=external_references,
+    )
 
 
 class StepImporter:
@@ -171,15 +260,54 @@ class StepImporter:
         try:
             xde = read_xde(source_path, transfer=_transfer_step)
             try:
+                external_references = xde.external_references
                 source = source.model_copy(
                     update={
                         "properties": {
                             **source.properties,
                             "source_length_units": list(xde.source_length_units),
                             "occt_system_length_unit_mm": 1.0,
-                        }
+                        },
+                        "dependencies": [
+                            SourceDependency(
+                                id=make_id(
+                                    "dependency",
+                                    _file_name(reference),
+                                    f"{source_id}:{reference}",
+                                ),
+                                name=_file_name(reference),
+                                uri=reference,
+                                kind="component",
+                                required=True,
+                            )
+                            for reference in external_references
+                        ],
                     }
                 )
+                if external_references:
+                    diagnostics.append(
+                        ImportDiagnostic(
+                            code="STEP_EXTERNAL_REFERENCES_NOT_READ",
+                            severity="warning",
+                            action="unresolved",
+                            message=(
+                                f"The STEP file keeps geometry in "
+                                f"{len(external_references)} other files, which "
+                                "are not opened; the products they define are "
+                                "empty in this import."
+                            ),
+                            source_document_id=source_id,
+                            details={
+                                "count": len(external_references),
+                                "references": [
+                                    _file_name(reference)
+                                    for reference in external_references[
+                                        :_EXTERNAL_REFERENCE_SAMPLE
+                                    ]
+                                ],
+                            },
+                        )
+                    )
                 package = map_xde(
                     xde,
                     source=source,
@@ -222,6 +350,7 @@ class StepImporter:
             "source_byte_length": source_size,
             "source_length_units": list(xde.source_length_units),
             "step_schemas": list(header.schemas),
+            "external_references": len(external_references),
             **package_statistics(package),
         }
         return ImportResult(

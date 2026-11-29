@@ -62,7 +62,7 @@ from cad3d_ir_sldprt.errors import (
 from cad3d_ir_sldprt.preview import PreviewImage, preview_image
 
 ADAPTER_NAME = "cad3d-ir-sldprt"
-ADAPTER_VERSION = "0.4.0"
+ADAPTER_VERSION = "0.4.1"
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _MAX_PROPERTIES = 200
@@ -434,26 +434,45 @@ def _assembly_diagnostics(
         return diagnostics
     placed = len(layout.placed_instances)
     if placed:
-        nested_note = (
-            f", {layout.nested_placed} of them nested occurrences placed through "
-            "the component tree"
-            if layout.nested_placed
-            else ""
-        )
+        if layout.source == "display_lists":
+            notes = [
+                f"{layout.nested_placed} inside sub-assemblies"
+                if layout.nested_placed
+                else "",
+                f"{layout.repeated_placed} repeated components shown with the "
+                "tables of their first instance"
+                if layout.repeated_placed
+                else "",
+            ]
+            note = "; ".join(item for item in notes if item)
+            message = (
+                f"{placed} component instances were placed with the placements "
+                "stored in the assembly's display data"
+                + (f" ({note})." if note else ".")
+            )
+        else:
+            nested_note = (
+                f", {layout.nested_placed} of them nested occurrences placed through "
+                "the component tree"
+                if layout.nested_placed
+                else ""
+            )
+            message = (
+                f"{placed} component instances were placed with the assembly's "
+                f"stored component transforms (swTransform){nested_note}."
+            )
         diagnostics.append(
             ImportDiagnostic(
                 code="SLDASM_PLACEMENT_FROM_COMPONENT_TRANSFORMS",
                 severity="info",
                 action="preserved",
-                message=(
-                    f"{placed} component instances were placed with the assembly's "
-                    f"stored component transforms (swTransform){nested_note}."
-                ),
+                message=message,
                 source_document_id=source_id,
                 details={
                     "instances": placed,
                     "components": layout.components,
                     "nested": layout.nested_placed,
+                    "repeated": layout.repeated_placed,
                     "source": layout.source,
                 },
             )
@@ -493,6 +512,21 @@ def _assembly_diagnostics(
                     "unassigned_tables": len(layout.unassigned_parts),
                     "source": layout.source,
                 },
+            )
+        )
+    if layout.records_without_tables:
+        diagnostics.append(
+            ImportDiagnostic(
+                code="SLDASM_COMPONENTS_WITHOUT_DISPLAY",
+                severity="warning",
+                action="skipped",
+                message=(
+                    f"{layout.records_without_tables} components have no display "
+                    "data saved in the assembly (not loaded when it was saved) and "
+                    "are missing from the visualization."
+                ),
+                source_document_id=source_id,
+                details={"count": layout.records_without_tables},
             )
         )
     hidden = sum(
@@ -1098,6 +1132,7 @@ def _map_source(
         metadata["unplaced_parts"] = len(layout.unplaced_parts)
         metadata["placement_source"] = layout.source
         metadata["nested_placed_instances"] = layout.nested_placed
+        metadata["repeated_instances"] = layout.repeated_placed
 
     package = CadPackage(
         format="cad3d-ir",
@@ -1139,6 +1174,10 @@ def _map_source(
         "instances": len(assembly_items),
         "placed_instances": 0 if layout is None else len(layout.placed_instances),
         "nested_placed_instances": 0 if layout is None else layout.nested_placed,
+        "repeated_instances": 0 if layout is None else layout.repeated_placed,
+        "components_without_display": (
+            0 if layout is None else layout.records_without_tables
+        ),
         "unplaced_parts": 0 if layout is None else len(layout.unplaced_parts),
         "hidden_instances": sum(1 for item in assembly_items if item.instance.hidden),
         "suppressed_instances": sum(

@@ -17,7 +17,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
-from cad3d_ir.mesh import GlbBuilder
+from cad3d_ir.mesh import GlbBuilder, extend_bounds
 from cad3d_ir.mesh.geometry import Bounds
 
 ColorRGBA = tuple[float, float, float, float]
@@ -158,6 +158,39 @@ def build_display_glb(
     )
 
 
+def _positions_bounds(payload: bytes) -> Bounds | None:
+    """Axis-aligned bounds of a packed ``float32`` ``xyz`` buffer."""
+    values = array("f")
+    values.frombytes(payload)
+    if sys.byteorder == "big":
+        values.byteswap()
+    if not values:
+        return None
+    xs, ys, zs = values[0::3], values[1::3], values[2::3]
+    return (min(xs), min(ys), min(zs)), (max(xs), max(ys), max(zs))
+
+
+def _placed_bounds(matrix: Any, bounds: Bounds) -> list[float]:
+    """The eight corners of ``bounds`` moved by ``matrix``, as a flat ``xyz`` list.
+
+    The box around them contains the placed geometry; under a rotation it can
+    be larger than the tight box of the placed vertices, never smaller.
+    """
+    (x0, y0, z0), (x1, y1, z1) = bounds
+    corners: list[float] = []
+    for x in (x0, x1):
+        for y in (y0, y1):
+            for z in (z0, z1):
+                corners.extend(
+                    matrix[row][0] * x
+                    + matrix[row][1] * y
+                    + matrix[row][2] * z
+                    + matrix[row][3]
+                    for row in range(3)
+                )
+    return corners
+
+
 def _rebased_indices(payload: bytes, base: int) -> bytes:
     """Subtract ``base`` from every ``uint32`` of a little-endian index buffer."""
     if base == 0:
@@ -265,13 +298,14 @@ def build_assembly_glb(
             materials[key] = material
         return material
 
-    def add_group(glb_mesh: int, parts: list[tuple[int, Any]]) -> None:
+    def add_group(glb_mesh: int, parts: list[tuple[int, Any]]) -> Bounds | None:
+        """Add the tables of one mesh; return their bounds in stored coordinates."""
         nonlocal edge_material, uncolored, rendered_parts
         first, count, positions, normals, triangles, edges, edge_ranges = (
             _instance_slices(result, parts)
         )
         if count <= 0 or not positions:
-            return
+            return None
         vertices = builder.add_vertices(
             positions=positions, normals=normals if has_normals else None
         )
@@ -308,41 +342,57 @@ def build_assembly_glb(
                 material=edge_material,
                 extras={"entityKind": "edge", "ranges": edge_ranges},
             )
+        return _positions_bounds(positions)
 
     material_for(None, None)
-    # Instances that display the same face tables (repeated occurrences of a
-    # FaceTessellations assembly) share one glTF mesh under separate nodes.
-    shared: dict[tuple[int, ...], int] = {}
+    # Instances that display the same face tables (repeated components) share
+    # one glTF mesh under separate nodes.
+    shared: dict[tuple[int, ...], tuple[int, Bounds | None]] = {}
+    # The builder only knows the stored coordinates of each mesh; the bounds of
+    # the assembly are those of the meshes where their nodes place them.
+    placed_bounds: Bounds | None = None
     for instance, product_id, occurrence_id, body_id in items:
         key = tuple(instance.part_indices)
         if not key:
             continue
-        glb_mesh = shared.get(key)
-        if glb_mesh is None:
+        entry = shared.get(key)
+        if entry is None:
             parts = [(index + 1, mesh.parts[index]) for index in key]
             glb_mesh = builder.add_mesh(
                 instance.label, extras={"id": body_id, "product": product_id}
             )
-            add_group(glb_mesh, parts)
-            shared[key] = glb_mesh
+            entry = (glb_mesh, add_group(glb_mesh, parts))
+            shared[key] = entry
+        glb_mesh, local_bounds = entry
         builder.add_node(
             instance.label,
             mesh=glb_mesh,
             matrix=instance.matrix if instance.placed else None,
             extras={"id": occurrence_id, "product": product_id},
         )
+        if local_bounds is not None:
+            placed_bounds = extend_bounds(
+                placed_bounds,
+                _placed_bounds(instance.matrix, local_bounds)
+                if instance.placed
+                else [*local_bounds[0], *local_bounds[1]],
+            )
     if unplaced_parts:
         parts = [(index + 1, mesh.parts[index]) for index in unplaced_parts]
         glb_mesh = builder.add_mesh(
             f"{name} (unplaced)",
             extras={"id": root_body_id, "product": root_product_id},
         )
-        add_group(glb_mesh, parts)
+        local_bounds = add_group(glb_mesh, parts)
         builder.add_node(
             f"{name} (unplaced)",
             mesh=glb_mesh,
             extras={"id": root_product_id, "product": root_product_id},
         )
+        if local_bounds is not None:
+            placed_bounds = extend_bounds(
+                placed_bounds, [*local_bounds[0], *local_bounds[1]]
+            )
     payload = builder.build()
     return DisplayGlb(
         payload=payload,
@@ -352,7 +402,7 @@ def build_assembly_glb(
         node_count=builder.node_count,
         mesh_count=builder.mesh_count,
         part_count=rendered_parts,
-        bounds=builder.bounds,
+        bounds=placed_bounds,
         colors=colors,
         uncolored_parts=uncolored,
     )

@@ -3,9 +3,12 @@
 The frame and table grammar mirror what sldkit's own tests use: a modern
 chunk envelope holding the ``swXmlContents/Features`` header and one
 ``Contents/DisplayLists`` stream with two face tables (a quad with a red face
-colour and an uncoloured triangle). ``face_tessellation_assembly_document``
-builds the SOLIDWORKS 2023+ layout instead: ``FaceTessellations/Directory``
-plus one section stream, and a ``COMPINSTANCETREE`` with nested references.
+colour and an uncoloured triangle). ``display_record_assembly_document`` builds
+a ``DisplayLists`` assembly whose instance records carry what saved files
+carry (root-first paths, the placement, the referenced document) for nested
+and repeated components. ``face_tessellation_assembly_document`` builds the
+SOLIDWORKS 2023+ layout instead: ``FaceTessellations/Directory`` plus one
+section stream, and a ``COMPINSTANCETREE`` with nested references.
 """
 
 from __future__ import annotations
@@ -198,6 +201,194 @@ def assembly_document(
         chunks.append(mfc_string(f"{item['name']}-{item['number']}@{assembly}"))
         chunks.append(face_table(item["points"]))
     return header + modern_frame("Contents/DisplayLists", b"".join(chunks))
+
+
+def _row_matrix(tokens: str) -> list[list[float]]:
+    values = [float(value) for value in tokens.split()]
+    return [values[0:4], values[4:8], values[8:12], values[12:16]]
+
+
+def compose_tokens(child: str, parent: str) -> str:
+    """``swTransform`` tokens of ``child`` seen from outside ``parent``.
+
+    The tokens are a row-major 4x4 for row vectors, so the child's transform
+    is applied first: the product is ``child · parent``.
+    """
+    a, b = _row_matrix(child), _row_matrix(parent)
+    product = [
+        [sum(a[i][k] * b[k][j] for k in range(4)) for j in range(4)] for i in range(4)
+    ]
+    return " ".join(repr(value) for row in product for value in row)
+
+
+def record_block(
+    tokens: str,
+    *,
+    configuration: str,
+    name: str,
+    file: str,
+    readable: bool = True,
+) -> bytes:
+    """What follows the path in an instance record of a ``DisplayLists`` stream.
+
+    The placement (a flag byte, the rotation when it is not the identity, the
+    translation in metres and the scale), some bytes the reader skips, then the
+    configuration, the name and the file of the referenced document.
+    ``readable=False`` writes a flag the reader does not know.
+    """
+    values = [float(value) for value in tokens.split()]
+    rotation = values[0:3] + values[4:7] + values[8:11]
+    translation = values[12:15]
+    if not readable:
+        placement = b"\x02" + bytes(32)
+    elif rotation == [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]:
+        placement = b"\x00" + struct.pack("<4d", *translation, 1.0)
+    else:
+        placement = b"\x01" + struct.pack("<13d", *rotation, *translation, 1.0)
+    return (
+        placement
+        + bytes(16)
+        + mfc_string(configuration)
+        + mfc_string(name)
+        + mfc_string(file)
+    )
+
+
+def display_record_assembly_document(
+    items: list[dict],
+    *,
+    assembly: str = "Frame",
+    name_after_header: bool = False,
+) -> bytes:
+    """A ``DisplayLists`` assembly with instance records as saved files have them.
+
+    ``items`` is the component tree. Every dict has ``name`` and ``number`` and
+    optionally ``transform`` (the ``swTransform`` inside its parent),
+    ``hidden``, ``suppressed`` and ``configuration``. A sub-assembly has
+    ``children``; a part has ``points`` (the face table that follows its
+    record, ``None`` for a record without tables: a repeat of an earlier
+    instance of the same document and configuration, or a component saved
+    without display data). ``readable=False`` writes a placement the reader
+    cannot use, ``marker=True`` a record that names no document (the feature
+    tree's folders and patterns have such records).
+
+    Records are written in tree order, sub-assemblies included, each with its
+    placement in the root assembly's coordinates. ``name_after_header`` writes
+    the assembly's own name before the first record, as some versions do.
+    """
+    files = [f'<swFile id="0" swDocType="ASSEMBLY" swPath="C:\\{assembly}.SLDASM"/>']
+    models: list[str] = []
+    file_ids: dict[tuple[str, str], int] = {}
+    model_ids: dict[tuple[str, str, str], str] = {}
+    sw_id = 100
+
+    def file_id(name: str, kind: str) -> int:
+        key = (name, kind)
+        if key not in file_ids:
+            file_ids[key] = len(file_ids) + 1
+            extension = "SLDASM" if kind == "ASSEMBLY" else "SLDPRT"
+            files.append(
+                f'<swFile id="{file_ids[key]}" swDocType="{kind}" '
+                f'swPath="C:\\Parts\\{name}.{extension}"/>'
+            )
+        return file_ids[key]
+
+    def references(children: list[dict]) -> str:
+        nonlocal sw_id
+        out = []
+        for item in children:
+            if item.get("marker"):
+                continue
+            sw_id += 1
+            out.append(
+                f'<swReference swName="{item["name"]}" '
+                f'swReferenceNumber="{item["number"]}" swID="{sw_id}" '
+                f'swModelRef="{model_for(item)}" '
+                f'swTransform="{item.get("transform", IDENTITY_TOKENS)}" '
+                f'swSuppressed="{int(bool(item.get("suppressed")))}" '
+                f'swHidden="{int(bool(item.get("hidden")))}"/>'
+            )
+        return "".join(out)
+
+    def model_for(item: dict) -> str:
+        kind = "ASSEMBLY" if "children" in item else "PART"
+        configuration = item.get("configuration", "Default")
+        key = (item["name"], kind, configuration)
+        if key not in model_ids:
+            model_ids[key] = f"m{len(model_ids) + 1}"
+            body = references(item["children"]) if kind == "ASSEMBLY" else ""
+            models.append(
+                f'<swModel id="{model_ids[key]}" '
+                f'swFileRef="{file_id(item["name"], kind)}" '
+                f'swConfigurationName="{configuration}">{body}</swModel>'
+            )
+        return model_ids[key]
+
+    root_references = references(items)
+    xml = (
+        "<root><swHeader>" + "".join(files) + "</swHeader><swModelList>"
+        '<swModel id="self" swFileRef="0" swConfigurationId="0">'
+        '<swConfiguration swID="0" swName="Default"/>'
+        + root_references
+        + "</swModel>"
+        + "".join(models)
+        + "</swModelList></root>"
+    )
+
+    chunks = [class_declaration(b"uoTempAssemblySHDData_c")]
+    if name_after_header:
+        chunks.append(mfc_string(assembly))
+    first = True
+
+    def face_table(points: list[tuple[float, float, float]]) -> bytes:
+        nonlocal first
+        if first:
+            first = False
+            return b"".join(
+                (
+                    class_declaration(b"uoTempFaceTessData_c"),
+                    struct.pack("<2I", 2, 1),
+                    table(points),
+                )
+            )
+        return b"".join((b"\x01\x80", struct.pack("<2I", 1, 1), table(points)))
+
+    def emit(item: dict, prefix: str, owner: str, parent_world: str) -> None:
+        path = f"{prefix}{item['name']}-{item['number']}@{owner}"
+        world = compose_tokens(item.get("transform", IDENTITY_TOKENS), parent_world)
+        if item.get("marker"):
+            chunks.append(
+                mfc_string(path)
+                + b"\x00"
+                + struct.pack("<4d", 0.0, 0.0, 0.0, 1.0)
+                + bytes(16)
+            )
+            return
+        nested = "children" in item
+        extension = "SLDASM" if nested else "SLDPRT"
+        chunks.append(
+            mfc_string(path)
+            + record_block(
+                world,
+                configuration=item.get("configuration", "Default"),
+                name=item["name"],
+                file=f"C:\\Parts\\{item['name']}.{extension}",
+                readable=item.get("readable", True),
+            )
+        )
+        if nested:
+            for child in item["children"]:
+                emit(child, f"{path}/", item["name"], world)
+        elif item.get("points") is not None:
+            chunks.append(face_table(item["points"]))
+
+    for item in items:
+        emit(item, "", assembly, IDENTITY_TOKENS)
+    return (
+        document_header("ASSEMBLY")
+        + modern_frame("swXmlContents/COMPINSTANCETREE", xml.encode())
+        + modern_frame("Contents/DisplayLists", b"".join(chunks))
+    )
 
 
 NO_SECTION = 0xFFFFFFFF

@@ -2,6 +2,72 @@
 
 ## Unreleased
 
+### cad3d-ir-sldprt 0.4.1
+
+- `DisplayLists` assemblies (saved before SOLIDWORKS 2023) are placed
+  completely. The instance records of the display stream are read as the
+  files write them: one record per component instance at every nesting
+  level, with a root-first path (`<sub>-<n>@<assembly>/<name>-<n>@<sub>`),
+  the instance's placement in the root assembly and the document and
+  configuration it refers to. Before, only top-level records were matched,
+  nested components stayed at their stored coordinates, and a component used
+  more than once was drawn once: the tables follow the first instance of a
+  document and configuration only, and the later instances were dropped.
+  They now display the tables of the first instance (one shared glTF mesh),
+  each at its own placement.
+- The placement comes from the record itself, so it no longer depends on
+  matching instance names against the component list, and assemblies in the
+  older OLE2 container, for which sldkit lists no components, are placed too.
+  A record whose placement cannot be read falls back to the `swTransform`
+  chain of the component tree. Hidden and suppressed states are taken from
+  the component tree at every level; the tree is also read from the deflated
+  `COMPINSTANCETREE__ZLB` stream of older files.
+- The assembly's name is taken from the instance records. Versions that write
+  no name after the display header used to yield the first record as the
+  name, after which no record matched and the whole assembly was shown
+  unplaced (`SLDASM_PLACEMENT_UNRESOLVED`).
+- `Visualization.bounds` of an assembly are the bounds of the placed
+  instances (the box around each instance's placed bounding box). They used
+  to be the bounds of the tables as stored, before any placement.
+- New diagnostic `SLDASM_COMPONENTS_WITHOUT_DISPLAY` (warning): components
+  that are neither hidden nor suppressed but have no display data in the
+  assembly. `SLDASM_PLACEMENT_FROM_COMPONENT_TRANSFORMS` gains
+  `details.repeated`; statistics gain `repeated_instances` and
+  `components_without_display`, metadata `repeated_instances`.
+- `cad3d_ir_sldprt.assembly`: new `display_records`; `InstanceRecord` gains
+  `chain`, `matrix`, `definition` and `kind`; `PlacedInstance` gains `shared`;
+  `AssemblyLayout` gains `repeated_placed` and `records_without_tables`.
+  `assembly_name` and `instance_records` keep their signatures.
+
+### cad3d-ir-step 0.4.5
+
+- External file references are not followed. A STEP file can keep the
+  geometry of its products in other files and name them (AP214 external
+  references); OCCT opens every such file while it transfers the model,
+  relative to the directory of the file being read or wherever an absolute or
+  `..` path points. The importer now removes those names from the in-memory
+  model between the read and the transfer, so it reads the one file it was
+  given. The declared files are listed in `SourceDocument.dependencies`
+  (`kind="component"`, the declared string in `uri`, the file name in `name`)
+  and reported by the new warning `STEP_EXTERNAL_REFERENCES_NOT_READ`
+  (`details.count`, `details.references` with file names only);
+  `statistics["external_references"]` counts them. The products they define
+  are present and empty. The same applies to `cad3d_ir_step.export`, which
+  reads its source through the same transfer. IGES is not affected: its
+  reader does not open external reference files.
+- A sub-assembly placed more than once no longer repeats its components in
+  the package. The explorer visits a sub-assembly once per placement and the
+  importer added one `Occurrence` per visit to the sub-assembly's
+  configuration, so walking the product graph from the root yielded more
+  placements than the assembly has. There is now one `Occurrence` per
+  component of each definition; `statistics["occurrences"]` counts those.
+  The visualization is unchanged: it has one node per expanded placement,
+  and the nodes of a component reached through several placements of its
+  parent carry the same occurrence id in `extras.id`.
+- `read_xde` accepts a transfer that returns the new `XdeTransfer`
+  (`source_length_units`, `external_references`) as well as the tuple of
+  length units; `XdeReadResult.external_references` carries the names.
+
 ### cad3d-ir-edrawings 0.3.1
 
 - Mapping a part with many bodies is no longer quadratic. The colour of a

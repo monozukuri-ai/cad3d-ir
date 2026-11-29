@@ -1,24 +1,33 @@
 """Component placement for SOLIDWORKS assemblies from what the file already stores.
 
-An assembly's ``DisplayLists`` stream keeps one ``uoTempPartTessData_c`` record
-per component instance ahead of that instance's face tables. The record starts
-with the instance path (``"<name>-<number>@<assembly>"``) as an MFC string. The
-face tables themselves are stored in the component's own coordinates, so
-without the placement all instances pile up at the origin.
+An assembly's ``DisplayLists`` stream keeps one record per component instance,
+at every nesting level and in the order of the component tree. A record starts
+with the instance path as an MFC string, root first: ``"<name>-<number>@<assembly>"``
+for a top-level instance and ``"<sub>-<n>@<assembly>/<name>-<number>@<sub>"``
+for one inside a sub-assembly. The path is followed by the instance's
+placement in the root assembly's coordinates (a flag byte, the rotation when
+the flag is ``1``, the translation in metres and the scale) and, a little
+further, by the configuration, the name and the file of the document the
+instance refers to.
 
-The placement is the component's ``swTransform`` (sixteen decimal tokens that
-sldkit keeps as ``AssemblyComponent.raw_transform``): a row-major 4x4 matrix in
-metres whose first three rows are the rotation and whose last row is the
-translation, applied to row vectors (``v' = v·R + t``). Joining the face
-tables to the components by instance name and number, and applying that
-matrix, reproduced the STEP export of a four-valve manifold within a tenth
-of a millimetre (median nearest-neighbour distance 0.16 mm over a 418 mm
-diagonal).
+The face tables are stored in the component's own coordinates and only once
+per referenced document and configuration: the first instance that uses them
+is followed by the tables, the later ones are not. So without the records all
+tables pile up at the origin, and without sharing the tables every repeated
+instance is missing. :func:`resolve_layout` assigns each table to the record
+before it, lets an instance without tables display those of the first
+instance of the same document and configuration, and places every instance
+with the placement of its own record.
 
-In a ``DisplayLists`` assembly nested subassemblies are not resolved: their
-instance paths carry more than one ``@`` and their components are not listed
-at the top level, so their tables stay at the stored coordinates and are
-reported.
+The component tree (``swXmlContents/COMPINSTANCETREE``, the ``swTransform`` of
+each ``swReference``: a row-major 4x4 in metres whose first three rows are the
+rotation and whose last row is the translation, applied to row vectors,
+``v' = v·R + t``) says the same thing: composing the transforms root first
+gives the placement the record stores. The tree is used for what the records
+do not say (hidden and suppressed components) and as the placement of a record
+whose own placement cannot be read. Placing the tables this way reproduced the
+STEP export of a four-valve manifold within a tenth of a millimetre (median
+nearest-neighbour distance 0.16 mm over a 418 mm diagonal).
 
 Assemblies saved by SOLIDWORKS 2023 and later keep the tables in
 ``FaceTessellations`` sections instead, one per referenced part, and sldkit
@@ -35,7 +44,9 @@ from __future__ import annotations
 import bisect
 import re
 import struct
+from collections import Counter
 from dataclasses import dataclass, field
+from math import isfinite
 from typing import Any
 from xml.etree import ElementTree
 
@@ -54,13 +65,24 @@ _ASSEMBLY_HEADER = b"uoTempAssemblySHDData_c"
 _MFC_STRING = re.compile(rb"\xff\xfe\xff")
 _INSTANCE_RE = re.compile(r"^(?P<name>.+)-(?P<number>[0-9]+)$")
 _COMPONENT_TREE_PATH = "swXmlContents/COMPINSTANCETREE"
+# Older containers store the same XML deflated under this name.
+_COMPONENT_TREE_PATHS = frozenset(
+    {_COMPONENT_TREE_PATH, f"{_COMPONENT_TREE_PATH}__ZLB"}
+)
 _MAX_COMPONENT_TREE_BYTES = 64 * 1024 * 1024
+# A record names its document within the first strings after its path.
+_RECORD_HEADER_STRINGS = 8
+_RECORD_HEADER_BYTES = 4096
+_DEFINITION_SUFFIXES = (".sldprt", ".sldasm")
+_ROTATION_TOLERANCE = 1e-6
+_MAX_TRANSLATION_M = 1.0e6
 IDENTITY: Matrix4 = (
     (1.0, 0.0, 0.0, 0.0),
     (0.0, 1.0, 0.0, 0.0),
     (0.0, 0.0, 1.0, 0.0),
     (0.0, 0.0, 0.0, 1.0),
 )
+_IDENTITY_ROTATION = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +97,15 @@ class InstanceRecord:
     nested: bool
     #: Display name when ``<name>-<number>`` alone is ambiguous (nested occurrences).
     label: str | None = None
+    #: The occurrence chain from the root assembly down to this instance.
+    chain: tuple[tuple[str, int], ...] = ()
+    #: The placement the record stores (root assembly coordinates, mm), if readable.
+    matrix: Matrix4 | None = None
+    #: The file and configuration the record refers to. Instances with the same
+    #: definition display the same face tables.
+    definition: tuple[str, str | None] | None = None
+    #: ``"part"`` or ``"assembly"`` by the referenced file, when the record names one.
+    kind: str | None = None
 
 
 @dataclass(slots=True)
@@ -88,6 +119,9 @@ class PlacedInstance:
     placed: bool = False
     hidden: bool = False
     suppressed: bool = False
+    #: The tables are those of another instance of the same document
+    #: (a repeated component): they are drawn again, never left "unplaced".
+    shared: bool = False
 
     @property
     def label(self) -> str:
@@ -111,6 +145,12 @@ class AssemblyLayout:
     #: Occurrences whose saved name matched no component and that were placed
     #: by their position in the component tree instead.
     order_placed: int = 0
+    #: Placed instances that display the tables of an earlier instance of the
+    #: same document (repeated components of a ``DisplayLists`` assembly).
+    repeated_placed: int = 0
+    #: Active components (neither hidden nor suppressed) without any tables to
+    #: display: no instance of their document was saved with display data.
+    records_without_tables: int = 0
 
     @property
     def placed_instances(self) -> list[PlacedInstance]:
@@ -121,7 +161,12 @@ class AssemblyLayout:
         """Face tables left in stored coordinates: unassigned, nested or unknown."""
         parts = set(self.unassigned_parts)
         for item in self.instances:
-            if not item.placed and not item.hidden and not item.suppressed:
+            if (
+                not item.placed
+                and not item.hidden
+                and not item.suppressed
+                and not item.shared
+            ):
                 parts.update(item.part_indices)
         return sorted(parts)
 
@@ -228,7 +273,11 @@ def parse_component_tree(data: bytes) -> ComponentTree:
             and has_references(model)
         ),
         None,
-    ) or next((model for model in models.values() if has_references(model)), None)
+    )
+    if root_model is None:
+        root_model = next(
+            (model for model in models.values() if has_references(model)), None
+        )
     if root_model is None:
         return tree
 
@@ -303,7 +352,7 @@ def component_tree(path: Any, *, limit_profile: str) -> ComponentTree:
         entries = getattr(inventory, "entries", []) or []
     for entry in entries:
         entry_path = str(getattr(entry, "path", "") or "").lstrip("/")
-        if entry_path != _COMPONENT_TREE_PATH:
+        if entry_path not in _COMPONENT_TREE_PATHS:
             continue
         try:
             extracted = sldkit.extract_file(
@@ -317,9 +366,9 @@ def component_tree(path: Any, *, limit_profile: str) -> ComponentTree:
     return ComponentTree()
 
 
-def mfc_strings(data: bytes) -> list[tuple[int, str]]:
-    """Return ``(offset, text)`` for every MFC ``CString`` stored as UTF-16."""
-    out: list[tuple[int, str]] = []
+def _string_spans(data: bytes) -> list[tuple[int, int, str]]:
+    """``(start, end, text)`` of every MFC ``CString`` stored as UTF-16."""
+    out: list[tuple[int, int, str]] = []
     for match in _MFC_STRING.finditer(data):
         cursor = match.end()
         if cursor >= len(data):
@@ -340,12 +389,189 @@ def mfc_strings(data: bytes) -> list[tuple[int, str]]:
             continue
         if any(ord(char) < 0x20 for char in text):
             continue
-        out.append((match.start(), text))
+        out.append((match.start(), cursor + 2 * length, text))
     return out
 
 
-def assembly_name(data: bytes) -> str | None:
-    """The assembly's own name: the first MFC string after its display header."""
+def mfc_strings(data: bytes) -> list[tuple[int, str]]:
+    """Return ``(offset, text)`` for every MFC ``CString`` stored as UTF-16."""
+    return [(start, text) for start, _end, text in _string_spans(data)]
+
+
+def _parse_path(
+    text: str,
+) -> tuple[tuple[tuple[str, int], ...], str, bool] | None:
+    """Split an instance path into its occurrence chain and the root's name.
+
+    ``"Sub-1@Top/Bolt-2@Sub"`` gives ``((("Sub", 1), ("Bolt", 2)), "Top", False)``:
+    every ``/`` segment is ``<name>-<number>@<owning document>``, root first.
+    A single segment with more than one ``@`` (``"Bolt-2@Sub-1@Top"``) is read
+    leaf first as before and flagged: its chain holds the leaf only.
+    """
+    if "@" not in text:
+        return None
+    segments = text.split("/")
+    chain: list[tuple[str, int]] = []
+    owner = ""
+    for index, segment in enumerate(segments):
+        head, separator, parent = segment.rpartition("@")
+        if not separator or not parent:
+            return None
+        if "@" in head:
+            if len(segments) != 1:
+                return None
+            match = _INSTANCE_RE.match(head.partition("@")[0])
+            if match is None:
+                return None
+            return ((match.group("name"), int(match.group("number"))),), parent, True
+        match = _INSTANCE_RE.match(head)
+        if match is None:
+            return None
+        chain.append((match.group("name"), int(match.group("number"))))
+        if index == 0:
+            owner = parent
+    return tuple(chain), owner, False
+
+
+def _record_placement(data: bytes, cursor: int) -> Matrix4 | None:
+    """The placement stored right after a record's path string.
+
+    One byte says whether a rotation follows: ``1`` is nine doubles (the
+    rotation, written for row vectors like ``swTransform``), ``0`` none. Then
+    come three doubles of translation in metres and the scale. The placement
+    maps the component's own coordinates into the root assembly's, whatever
+    the nesting depth. Anything else (another flag, a scale other than one, a
+    matrix that is not a rotation or a reflection) is not read as a placement.
+    """
+    if cursor >= len(data):
+        return None
+    flag = data[cursor]
+    if flag == 1:
+        count = 13
+    elif flag == 0:
+        count = 4
+    else:
+        return None
+    if cursor + 1 + 8 * count > len(data):
+        return None
+    values = struct.unpack_from(f"<{count}d", data, cursor + 1)
+    if not all(isfinite(value) for value in values) or values[-1] != 1.0:
+        return None
+    translation = values[-4:-1]
+    if any(abs(value) > _MAX_TRANSLATION_M for value in translation):
+        return None
+    if flag == 0:
+        rows: tuple[tuple[float, ...], ...] = _IDENTITY_ROTATION
+    else:
+        rows = (values[0:3], values[3:6], values[6:9])
+        for first in range(3):
+            for second in range(first, 3):
+                dot = sum(rows[first][k] * rows[second][k] for k in range(3))
+                expected = 1.0 if first == second else 0.0
+                if abs(dot - expected) > _ROTATION_TOLERANCE:
+                    return None
+    return (
+        (rows[0][0], rows[1][0], rows[2][0], translation[0] * 1000.0),
+        (rows[0][1], rows[1][1], rows[2][1], translation[1] * 1000.0),
+        (rows[0][2], rows[1][2], rows[2][2], translation[2] * 1000.0),
+        (0.0, 0.0, 0.0, 1.0),
+    )
+
+
+def _record_definition(
+    spans: list[tuple[int, int, str]], index: int, limit: int
+) -> tuple[tuple[str, str | None], str] | None:
+    """The document a record refers to: ``((file, configuration), kind)``.
+
+    The record's header lists the configuration, the name and the file of the
+    referenced document, in that order, shortly after the path.
+    """
+    header: list[str] = []
+    for start, _end, text in spans[index + 1 : index + 1 + _RECORD_HEADER_STRINGS]:
+        if start >= limit:
+            break
+        header.append(text)
+    for position, text in enumerate(header):
+        folded = text.casefold()
+        if folded.endswith(_DEFINITION_SUFFIXES):
+            configuration = header[position - 2] if position >= 2 else None
+            kind = "assembly" if folded.endswith(".sldasm") else "part"
+            return (folded, configuration), kind
+    return None
+
+
+def _candidate_records(
+    data: bytes, *, stream_index: int
+) -> tuple[list[tuple[InstanceRecord, str]], str | None]:
+    """Every string that reads as an instance path, with the root name it gives.
+
+    Returns the records paired with the name of the document their first
+    segment belongs to, and the most common of those names: the assembly's own.
+    """
+    spans = _string_spans(data)
+    parsed: list[tuple[int, tuple[tuple[tuple[str, int], ...], str, bool]]] = []
+    owners: Counter[str] = Counter()
+    for index, (_start, _end, text) in enumerate(spans):
+        path = _parse_path(text)
+        if path is None:
+            continue
+        parsed.append((index, path))
+        owners[path[1]] += 1
+    records: list[tuple[InstanceRecord, str]] = []
+    for position, (index, (chain, owner, legacy)) in enumerate(parsed):
+        start, end, text = spans[index]
+        following = (
+            spans[parsed[position + 1][0]][0]
+            if position + 1 < len(parsed)
+            else len(data)
+        )
+        definition = _record_definition(
+            spans, index, min(following, end + _RECORD_HEADER_BYTES)
+        )
+        nested = legacy or len(chain) > 1
+        records.append(
+            (
+                InstanceRecord(
+                    stream_index=stream_index,
+                    offset=start,
+                    path=text,
+                    name=chain[-1][0],
+                    number=chain[-1][1],
+                    nested=nested,
+                    label=(
+                        "/".join(f"{name}-{number}" for name, number in chain)
+                        if len(chain) > 1
+                        else None
+                    ),
+                    chain=() if legacy else chain,
+                    matrix=_record_placement(data, end),
+                    definition=None if definition is None else definition[0],
+                    kind=None if definition is None else definition[1],
+                ),
+                owner,
+            )
+        )
+    name = owners.most_common(1)[0][0] if owners else None
+    return records, name
+
+
+def display_records(
+    data: bytes, *, stream_index: int = 0
+) -> tuple[str | None, list[InstanceRecord]]:
+    """The assembly's name and its instance records, in stream order.
+
+    The name is the document the top-level instances belong to (the owner of
+    the first path segment that most records share); strings that look like a
+    path but belong elsewhere are left out. Without any record the name is the
+    first string after the assembly's display header.
+    """
+    records, name = _candidate_records(data, stream_index=stream_index)
+    if name is None:
+        return _header_name(data), []
+    return name, [record for record, owner in records if owner == name]
+
+
+def _header_name(data: bytes) -> str | None:
     at = data.find(_ASSEMBLY_HEADER)
     if at < 0:
         return None
@@ -355,36 +581,31 @@ def assembly_name(data: bytes) -> str | None:
     return None
 
 
+def assembly_name(data: bytes) -> str | None:
+    """The assembly's own name, as its instance records give it.
+
+    Some versions write the name right after the display header and others
+    start with the first instance record, so the name is taken from the
+    records (``<name>-<number>@<assembly>``) and from the header only when the
+    stream holds none.
+    """
+    return display_records(data)[0]
+
+
 def instance_records(
     data: bytes, name: str | None, *, stream_index: int = 0
 ) -> list[InstanceRecord]:
-    """Find the component instance records (``name-number@assembly``) in one stream."""
-    records: list[InstanceRecord] = []
-    for offset, text in mfc_strings(data):
-        if "@" not in text:
-            continue
-        head, _, owner = text.rpartition("@")
-        if name is not None and owner != name:
-            continue
-        if name is None and not owner:
-            continue
-        nested = "@" in head
-        # Leaf first: "Bolt-2@Sub-1@Top" is Bolt-2 inside Sub-1 inside Top.
-        leaf = head.partition("@")[0] if nested else head
-        match = _INSTANCE_RE.match(leaf)
-        if match is None:
-            continue
-        records.append(
-            InstanceRecord(
-                stream_index=stream_index,
-                offset=offset,
-                path=text,
-                name=match.group("name"),
-                number=int(match.group("number")),
-                nested=nested,
-            )
-        )
-    return records
+    """Find the component instance records of ``name`` in one stream.
+
+    ``name`` is the assembly the top-level instances belong to; ``None`` keeps
+    every string that reads as an instance path.
+    """
+    records, _ = _candidate_records(data, stream_index=stream_index)
+    return [
+        record
+        for record, owner in records
+        if (owner == name if name is not None else bool(owner))
+    ]
 
 
 def transform_from_tokens(tokens: Any) -> Matrix4 | None:
@@ -458,16 +679,40 @@ def resolve_layout(
     *,
     limit_profile: str,
 ) -> AssemblyLayout:
-    """Join the display tables of an assembly to its component transforms."""
+    """Join the display tables of an assembly to its component placements.
+
+    For a ``DisplayLists`` assembly every instance record becomes an instance
+    when it has tables to display: its own (the tables that follow it) or
+    those of the first instance of the same document and configuration. The
+    instance is placed with the placement stored in its record; a record
+    without a readable placement falls back to the component tree (the
+    ``swTransform`` chain of its path). Hidden and suppressed states come from
+    the component tree, which is the only place that records them.
+    """
     mesh = display.mesh
     if getattr(mesh, "instances", None):
         return resolve_face_tessellation_layout(
             path, display, document, limit_profile=limit_profile
         )
     components = _component_index(document)
+    leaves: dict[str, TreeLeaf] | None = None
+
+    def tree_leaf(record: InstanceRecord) -> TreeLeaf | None:
+        nonlocal leaves
+        if not record.chain:
+            return None
+        if leaves is None:
+            leaves = {}
+            for leaf in component_tree(path, limit_profile=limit_profile).leaves:
+                leaves.setdefault(leaf.label, leaf)
+        return leaves.get("/".join(f"{name}-{number}" for name, number in record.chain))
+
     instances: list[PlacedInstance] = []
     unassigned: list[int] = []
     nested_records = 0
+    nested_placed = 0
+    repeated_placed = 0
+    records_without_tables = 0
     name: str | None = None
     for stream_index, stream in enumerate(mesh.streams):
         data = sldkit.extract_file(
@@ -475,13 +720,11 @@ def resolve_layout(
         ).data
         if data is None:
             continue
-        data = bytes(data)
-        stream_name = assembly_name(data)
+        stream_name, records = display_records(bytes(data), stream_index=stream_index)
         if name is None:
             name = stream_name
-        records = instance_records(data, stream_name, stream_index=stream_index)
         offsets = [record.offset for record in records]
-        by_record: dict[int, PlacedInstance] = {}
+        tables: dict[int, list[int]] = {}
         for part_index, part in enumerate(mesh.parts):
             if part.stream_index != stream_index:
                 continue
@@ -489,36 +732,82 @@ def resolve_layout(
             if slot < 0:
                 unassigned.append(part_index)
                 continue
-            record = records[slot]
-            instance = by_record.get(slot)
-            if instance is None:
-                instance = PlacedInstance(record=record)
-                component = components.get((record.name, record.number))
-                instance.component = component
-                if record.nested:
-                    nested_records += 1
-                elif component is not None:
-                    instance.hidden = _flag(getattr(component, "is_hidden", None))
-                    instance.suppressed = _flag(
-                        getattr(component, "is_suppressed", None)
-                    )
-                    matrix = transform_from_tokens(
-                        getattr(
-                            getattr(component, "raw_transform", None), "value", None
+            tables.setdefault(slot, []).append(part_index)
+        # The first instance of a document and configuration carries its tables;
+        # the later instances of the same definition display them too.
+        owners: dict[tuple[str, str | None], int] = {}
+        for slot, record in enumerate(records):
+            if slot in tables and record.definition is not None:
+                owners.setdefault(record.definition, slot)
+        for slot, record in enumerate(records):
+            part_indices = tables.get(slot)
+            shared = False
+            if part_indices is None and record.definition is not None:
+                owner = owners.get(record.definition)
+                if owner is not None:
+                    part_indices = tables[owner]
+                    shared = True
+            top_level = len(record.chain) == 1 and not record.nested
+            component = (
+                components.get((record.name, record.number)) if top_level else None
+            )
+            leaf = tree_leaf(record)
+            if leaf is not None:
+                hidden, suppressed = leaf.hidden, leaf.suppressed
+            else:
+                hidden = _flag(getattr(component, "is_hidden", None))
+                suppressed = _flag(getattr(component, "is_suppressed", None))
+            if not part_indices:
+                # A sub-assembly, a marker of the feature tree, or a component
+                # none of whose instances was saved with display data. A hidden
+                # or suppressed one keeps its record; an active one is counted.
+                if record.kind == "part":
+                    if hidden or suppressed:
+                        instances.append(
+                            PlacedInstance(
+                                record=record,
+                                component=component,
+                                hidden=hidden,
+                                suppressed=suppressed,
+                            )
                         )
-                    )
-                    if matrix is not None:
-                        instance.matrix = matrix
-                        instance.placed = True
-                by_record[slot] = instance
-                instances.append(instance)
-            instance.part_indices.append(part_index)
+                    else:
+                        records_without_tables += 1
+                continue
+            instance = PlacedInstance(
+                record=record,
+                part_indices=list(part_indices),
+                component=component,
+                hidden=hidden,
+                suppressed=suppressed,
+                shared=shared,
+            )
+            matrix = record.matrix
+            if matrix is None and leaf is not None:
+                matrix = leaf.matrix
+            if matrix is None and component is not None:
+                matrix = transform_from_tokens(
+                    getattr(getattr(component, "raw_transform", None), "value", None)
+                )
+            if matrix is not None:
+                instance.matrix = matrix
+                instance.placed = True
+                if record.nested:
+                    nested_placed += 1
+                if shared:
+                    repeated_placed += 1
+            elif record.nested:
+                nested_records += 1
+            instances.append(instance)
     return AssemblyLayout(
         assembly_name=name,
         instances=instances,
         unassigned_parts=unassigned,
         components=len(components),
         nested_records=nested_records,
+        nested_placed=nested_placed,
+        repeated_placed=repeated_placed,
+        records_without_tables=records_without_tables,
     )
 
 
@@ -693,6 +982,7 @@ __all__ = [
     "TreeLeaf",
     "assembly_name",
     "component_tree",
+    "display_records",
     "instance_colors",
     "instance_records",
     "mfc_strings",

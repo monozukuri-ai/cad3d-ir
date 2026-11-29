@@ -95,6 +95,18 @@ class XdeNode:
     color: tuple[float, float, float, float] | None
 
 
+@dataclass(frozen=True, slots=True)
+class XdeTransfer:
+    """What a format-specific transfer reports besides the filled document.
+
+    ``external_references`` are the file names the source declares for
+    geometry kept in other files. They are reported, never opened.
+    """
+
+    source_length_units: tuple[str, ...] = ()
+    external_references: tuple[str, ...] = ()
+
+
 @dataclass(slots=True)
 class XdeReadResult:
     application: Any
@@ -102,6 +114,7 @@ class XdeReadResult:
     nodes: list[XdeNode]
     source_length_units: tuple[str, ...]
     unsupported_counts: dict[str, int]
+    external_references: tuple[str, ...] = ()
 
     def close(self) -> None:
         """Drop Python references to the transient, non-session XDE document."""
@@ -194,18 +207,22 @@ def _count_labels(tool: Any, method_name: str) -> int:
 def read_xde(
     path: Path,
     *,
-    transfer: Callable[[Any, Any], tuple[str, ...]],
+    transfer: Callable[[Any, Any], XdeTransfer | tuple[str, ...]],
 ) -> XdeReadResult:
     """Transfer ``path`` into a fresh XCAF document and flatten its explorer.
 
     ``transfer(path, document)`` performs the format-specific read and returns
-    the declared source length units (possibly empty).
+    an :class:`XdeTransfer`, or just the declared source length units
+    (possibly empty).
     """
     application = XCAFApp_Application.GetApplication_s()
     document = TDocStd_Document(TCollection_ExtendedString("XmlOcaf"))
     application.InitDocument(document)
 
-    source_length_units = transfer(path, document)
+    outcome = transfer(path, document)
+    if not isinstance(outcome, XdeTransfer):
+        outcome = XdeTransfer(source_length_units=tuple(outcome))
+    source_length_units = outcome.source_length_units
 
     explorer = XCAFPrs_DocumentExplorer(
         document,
@@ -261,6 +278,7 @@ def read_xde(
         nodes=nodes,
         source_length_units=source_length_units,
         unsupported_counts=unsupported_counts,
+        external_references=outcome.external_references,
     )
 
 
@@ -485,6 +503,7 @@ def map_xde(
     occurrence_ids_by_owner: dict[str, list[str]] = defaultdict(list)
     body_ids_by_product: dict[str, list[str]] = defaultdict(list)
     occurrence_id_by_path: dict[str, str] = {}
+    occurrence_id_by_label: dict[str, str] = {}
 
     occurrences: list[Occurrence] = []
     roots: list[RootSelection] = []
@@ -519,20 +538,27 @@ def map_xde(
                     f"invalid XDE traversal depth {node.depth} at {node.path}"
                 )
             parent = stack[-1]
-            occurrence_id = make_id("occurrence", node.occurrence_name, node.path)
-            occurrence_id_by_path[node.path] = occurrence_id
-            occurrences.append(
-                Occurrence(
-                    id=occurrence_id,
-                    name=node.occurrence_name,
-                    product_id=product_ids[node.definition_entry],
-                    configuration_id=configuration_ids[node.definition_entry],
-                    transform=Transform(matrix=node.local_matrix),
-                    visible=node.visible,
-                    source=_source_ref(source.id, node, definition=False),
+            # The explorer visits a sub-assembly once per placement, so the
+            # components of one placed twice come by twice. They belong to its
+            # definition once: one Occurrence per component label, taken from
+            # the first path that reaches it.
+            occurrence_id = occurrence_id_by_label.get(node.label_entry)
+            if occurrence_id is None:
+                occurrence_id = make_id("occurrence", node.occurrence_name, node.path)
+                occurrence_id_by_label[node.label_entry] = occurrence_id
+                occurrences.append(
+                    Occurrence(
+                        id=occurrence_id,
+                        name=node.occurrence_name,
+                        product_id=product_ids[node.definition_entry],
+                        configuration_id=configuration_ids[node.definition_entry],
+                        transform=Transform(matrix=node.local_matrix),
+                        visible=node.visible,
+                        source=_source_ref(source.id, node, definition=False),
+                    )
                 )
-            )
-            occurrence_ids_by_owner[parent.definition_entry].append(occurrence_id)
+                occurrence_ids_by_owner[parent.definition_entry].append(occurrence_id)
+            occurrence_id_by_path[node.path] = occurrence_id
         stack.append(node)
 
     root_names = [
@@ -1124,6 +1150,7 @@ __all__ = [
     "MeshSettings",
     "XdeNode",
     "XdeReadResult",
+    "XdeTransfer",
     "hash_file",
     "make_id",
     "map_xde",

@@ -187,7 +187,7 @@ dev = [
 
 [[package]]
 name = "cad3d-ir-sldprt"
-version = "0.4.0"
+version = "0.4.1"
 source = { editable = "packages/cad3d-ir-sldprt" }
 dependencies = [
     { name = "cad3d-ir" },
@@ -216,7 +216,7 @@ dev = [
 
 [[package]]
 name = "cad3d-ir-step"
-version = "0.4.4"
+version = "0.4.5"
 source = { editable = "packages/cad3d-ir-step" }
 dependencies = [
     { name = "cad3d-ir" },
