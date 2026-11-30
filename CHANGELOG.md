@@ -2,6 +2,135 @@
 
 ## Unreleased
 
+### cad3d-ir-parasolid 0.3.3
+
+- Assemblies and instances are named from the file. The name attribute
+  (`SDL/TYSA_NAME`, else `SDL/TYSA_UNAME`) was read on bodies only: every
+  assembly product was `assembly <n>` and an occurrence was called after the
+  body or assembly it places. An assembly that carries the attribute now
+  gives its product that name, and an instance that carries it names its
+  occurrence and its GLB node. Files without these attributes are read as
+  before.
+- Statistics: new `named_assemblies` and `named_instances`.
+  `Classification` gains `assembly_names` and `instance_names`.
+
+### cad3d-ir-step 0.4.6
+
+- Names written in a code page are read. Part 21 allows ASCII with `\X2\`
+  escapes in a string, but many writers put the bytes of the machine's code
+  page between the quotes, and OCCT reads them as UTF-8: product names from
+  such files came out as mojibake. The importer now looks at the strings that
+  hold bytes outside ASCII and, when they are not valid UTF-8, takes them for
+  the code page they point to: Shift_JIS (CP932), EUC-JP, GBK or
+  Windows-1252 (`cad3d_ir_step.encoding`). Files in ASCII or UTF-8 are read
+  as before.
+- The strings are decoded by Python's codecs, not by OCCT: its Shift_JIS
+  conversion drops a name that holds a vendor extension (circled digits, IBM
+  kanji) and passes half-width katakana through, and its GB conversion
+  misreads the characters GBK adds to GB 2312. The file is read with a code
+  page that keeps the bytes (`iso8859-1`; the OCCT setting is process-wide
+  and is put back after the transfer) and every name in the XCAF document is
+  rewritten from them, so `cad3d_ir_step.export` writes the names in the
+  Part 21 form too.
+- The file names of AP214 external references are decoded the same way
+  (`SourceDocument.dependencies`, `STEP_EXTERNAL_REFERENCES_NOT_READ`).
+- New info diagnostic `STEP_TEXT_CODEPAGE_ASSUMED` (`details.codepage`:
+  `SJIS`, `EUC`, `GB`, `CP1252` or `iso8859-1`) and
+  `statistics["text_codepage"]`. `XdeTransfer` and `XdeReadResult` gain
+  `text_codepage`.
+- A label without a name is no longer asked for its name attribute: doing so
+  crashes in OCP.
+
+### cad3d-ir-edrawings 0.3.2
+
+- Assemblies are nested. The display bundle names the components above every
+  placement (`Frame-1/Bracket-2/Bolt-3`), and the importer used to keep that
+  only as a string: every placement was an occurrence directly under the
+  root, thousands in one flat list for a large assembly. Each prefix of a
+  component path is now a sub-assembly: an `assembly` product with a
+  configuration that lists what is directly under it, and an `Occurrence`
+  placed with the identity (the placements keep their matrices in the root's
+  coordinates, so the geometry does not move). A component with bodies of its
+  own next to sub-components holds them as a part of the same name.
+- The GLB nests the same way: a sub-assembly is a node without a mesh or a
+  matrix, with its occurrence id in `extras.id`, holding the nodes under it.
+  Nodes follow the order of the product structure. A sub-assembly with
+  nothing shown has no node. Meshes, matrices and the placed geometry are
+  unchanged.
+- Instance names written the SOLIDWORKS way (`Bolt-3@Bracket-2`) drop the
+  owner: the occurrence is `Bolt-3`, under the sub-assembly that owns it.
+- Statistics gain `assemblies`, `component_depth` and `placements`;
+  `occurrences` and the visualization's `nodes` now count the sub-assemblies
+  too. `cad3d_ir_edrawings.display`: new `GlbGroup`; `GlbPlacement` gains
+  `parent`; `build_display_glb` takes `groups`.
+
+### cad3d-ir-sldprt 0.4.3
+
+- Assemblies are nested. Every component instance used to be an occurrence
+  directly under the root, a nested one named by its whole path
+  (`Sub-1/Bolt-2`). A sub-assembly is now an `assembly` product with a
+  configuration that lists what is directly under it and an `Occurrence`
+  placed with the identity; the instances inside keep their placement in the
+  root assembly's coordinates and are named by their own name (`Bolt-2`).
+  The same holds for the three layouts (`DisplayLists` records,
+  `FaceTessellations` directory, component tree alone).
+- Instances of the same component share one product, configuration and body:
+  the same document and configuration in a `DisplayLists` assembly, the same
+  owner of the tables in a `FaceTessellations` assembly, the same model of
+  the component tree otherwise, as long as they show the same tables. Before,
+  every instance had a product of its own.
+- The GLB nests the same way: a sub-assembly is a node without a mesh or a
+  matrix, with its occurrence id in `extras.id`, written just before the
+  first node under it. A sub-assembly with nothing drawn has no node. Meshes,
+  matrices and the placed geometry are unchanged.
+- Statistics: `parts` counts the part products, `assemblies` the root and the
+  sub-assemblies, new `subassemblies`; `occurrences` and the visualization's
+  `nodes` count the sub-assemblies too.
+- `cad3d_ir_sldprt.assembly`: `TreeLeaf` gains `model`; every instance now
+  carries a `definition`. `cad3d_ir_sldprt.display`: new `AssemblyNode` and
+  `AssemblyGroup`; `build_assembly_glb` takes them and `groups` (the plain
+  item tuples still work).
+
+### cad3d-ir-sldprt 0.4.2
+
+- Components without display data stay in the product structure. A
+  component the assembly holds no face table for (a part without bodies, a
+  hidden component saved without tables, a component whose display data is
+  not in the file) used to be left out of the package; only a hidden one of
+  a `DisplayLists` assembly was kept, without its placement. It is now an
+  `Occurrence` with its product and a configuration without a body, at the
+  placement the assembly gives it, in the order of the assembly. The GLB is
+  unchanged: such a component has no node.
+- An assembly whose file holds no display data at all maps to its product
+  structure instead of an empty package. Assemblies saved by SOLIDWORKS 2023
+  and later keep the tessellation in `FaceTessellations` streams; a file
+  without them has only the environment stream, without a single face table
+  in it, which was reported as an unreadable display stream. The components of
+  `swXmlContents/COMPINSTANCETREE` now become occurrences without bodies
+  (`metadata.placement_source` `component_tree`), there is still no
+  visualization, and `SLDPRT_PREVIEW_ONLY` / `SLDPRT_NO_DISPLAY_DATA` carry
+  `details.reason` `display_not_saved`. The same applies to an assembly of
+  any release without a display stream. `strict` still raises for a document
+  that has nothing to show.
+- New diagnostic `SLDASM_COMPONENTS_WITHOUT_BODIES` (info): active components
+  that have nothing to display. The component tree keeps a modification stamp
+  for a model SOLIDWORKS has had loaded and, in the releases that record one,
+  its bounding box; such a model without a box, or with one without volume,
+  is a part of sketches or reference geometry. These components are not
+  counted as missing. Where the tree records no boxes for components the
+  question is left open and the component is reported by
+  `SLDASM_COMPONENTS_WITHOUT_DISPLAY`.
+- `SLDASM_COMPONENTS_WITHOUT_DISPLAY` is reported for `FaceTessellations`
+  assemblies too and gains `details.source` and `details.all` (the file holds
+  no display data at all). Its message no longer guesses at a reason.
+  Statistics gain `components_without_bodies`.
+- `cad3d_ir_sldprt.assembly`: new `resolve_tree_layout`; `TreeLeaf` gains
+  `kind`, `loaded`, `bounds` and `has_volume`; `ComponentTree` gains
+  `component_bounds` and `nothing_to_display`; `InstanceRecord` gains
+  `source_path`; `AssemblyLayout` gains `components_without_bodies` and the
+  source `component_tree`. `AssemblyLayout.placed_instances` lists the
+  instances that are drawn, so it leaves out the ones without tables.
+
 ### cad3d-ir-sldprt 0.4.1
 
 - `DisplayLists` assemblies (saved before SOLIDWORKS 2023) are placed

@@ -101,10 +101,14 @@ class XdeTransfer:
 
     ``external_references`` are the file names the source declares for
     geometry kept in other files. They are reported, never opened.
+    ``text_codepage`` is the code page the strings of the source are written
+    in when it is not the one the format prescribes (the names in the
+    document are already decoded from it).
     """
 
     source_length_units: tuple[str, ...] = ()
     external_references: tuple[str, ...] = ()
+    text_codepage: str | None = None
 
 
 @dataclass(slots=True)
@@ -115,6 +119,7 @@ class XdeReadResult:
     source_length_units: tuple[str, ...]
     unsupported_counts: dict[str, int]
     external_references: tuple[str, ...] = ()
+    text_codepage: str | None = None
 
     def close(self) -> None:
         """Drop Python references to the transient, non-session XDE document."""
@@ -169,8 +174,13 @@ def _label_entry(label: Any) -> str:
 
 
 def _label_name(label: Any) -> str | None:
+    # Asking a label for an attribute it does not have crashes in OCP, so the
+    # label is asked first whether it has a name.
+    identifier = TDataStd_Name.GetID_s()
+    if not label.IsAttribute(identifier):
+        return None
     attribute = TDataStd_Name()
-    if not label.FindAttribute(TDataStd_Name.GetID_s(), attribute):
+    if not label.FindAttribute(identifier, attribute):
         return None
     value = attribute.Get().ToExtString().strip()
     return value or None
@@ -279,6 +289,7 @@ def read_xde(
         source_length_units=source_length_units,
         unsupported_counts=unsupported_counts,
         external_references=outcome.external_references,
+        text_codepage=outcome.text_codepage,
     )
 
 

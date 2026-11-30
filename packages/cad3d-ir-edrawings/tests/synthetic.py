@@ -119,6 +119,57 @@ def model_hsf(
     return stream + TERMINATOR
 
 
+def component(segment: str, name: str, content: bytes) -> bytes:
+    """A segment that names a component (``name=`...```), as eDrawings writes
+    the components of an assembly; nested components give nested paths."""
+    return opened(segment) + option(f"name=`{name}`") + content + CLOSE
+
+
+def nested_hsf(
+    *,
+    solidworks_names: bool = False,
+    hidden_inner: bool = False,
+    own_body: bool = False,
+) -> bytes:
+    """An assembly with sub-assemblies: ``Plate-1`` and ``Sub-1`` at the top,
+    ``Pin-1``, ``Pin-2`` and ``Inner-1`` in ``Sub-1``, ``Pin-3`` in ``Inner-1``.
+
+    ``Sub-1`` is moved by y = 10, the pins by x = 10, 30 and 50 inside it.
+    ``solidworks_names`` writes the names the way SOLIDWORKS does
+    (``<name>-<n>@<owner>``), ``hidden_inner`` hides ``Pin-3`` (the only thing
+    in ``Inner-1``), and ``own_body`` gives ``Sub-1`` a plate of its own next
+    to its components.
+    """
+
+    def name(label: str, owner: str) -> str:
+        return f"{label}@{owner}" if solidworks_names else label
+
+    def pin(
+        segment: str, label: str, owner: str, x: float, *, hidden: bool = False
+    ) -> bytes:
+        content = translation(x, 0, 0) + color(BLUE)
+        if hidden:
+            content += FACES_OFF
+        return component(
+            segment, name(label, owner), content + include("/include library/pin")
+        )
+
+    stream = HEADER + opened("includes") + option("model_units=1.000000") + CLOSE
+    stream += opened("include library") + opened("pin") + shell(PIN) + CLOSE + CLOSE
+    stream += component("c1", name("Plate-1", "Frame"), color(RED) + shell())
+    inner = component(
+        "c5",
+        name("Inner-1", "Sub"),
+        pin("c6", "Pin-3", "Inner", 50.0, hidden=hidden_inner),
+    )
+    sub = translation(0, 10, 0)
+    if own_body:
+        sub += color(RED) + shell()
+    sub += pin("c3", "Pin-1", "Sub", 10.0) + pin("c4", "Pin-2", "Sub", 30.0) + inner
+    stream += component("c2", name("Sub-1", "Frame"), sub)
+    return stream + TERMINATOR
+
+
 def configurations_hsf() -> bytes:
     """Two saved configurations with one body each (``config0`` is shown first)."""
 

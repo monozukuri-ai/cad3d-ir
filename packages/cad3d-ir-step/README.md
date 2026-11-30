@@ -170,6 +170,16 @@ cad3d-ir-step-export preview.glb mesh.step --mode direct --schema AP242 --repres
   (`include_brep`), as glTF binary meshes (`include_visualization_mesh`), or
   both.
 - One resolved `Default` configuration is synthesized for every product.
+- Strings are expected in the Part 21 form (ASCII with `\X2\` escapes) or
+  in UTF-8. A file whose strings are raw bytes of another code page is read
+  as the code page the bytes point to (Shift_JIS, EUC-JP, GBK or
+  Windows-1252): product and occurrence names and the file names of external
+  references are decoded from it, and the info diagnostic
+  `STEP_TEXT_CODEPAGE_ASSUMED` (`details.codepage`,
+  `statistics["text_codepage"]`) reports it. The choice is a guess from the
+  bytes: a file whose only such strings are short half-width katakana words
+  can look like Chinese text, and other code pages (Korean, Big5) come out
+  wrong, as they did before.
 - PMI/GD&T, layers, physical materials and external STEP references are not
   mapped; they produce `*_NOT_MAPPED` diagnostics instead of being dropped
   silently. Faces that OCCT cannot triangulate are counted in

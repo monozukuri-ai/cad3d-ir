@@ -79,18 +79,31 @@ cad3d-ir-sldprt bracket.SLDPRT converted/ --diagnostics report.json
   `.bmp`, `properties.role="preview-image"`), referenced from
   `metadata.preview_resource_id`.
 
-For an assembly the root product is an `assembly`, every component instance
-that the display stream or the `FaceTessellations` directory records becomes
-its own `part` product with a configuration and (when it has geometry) a
-body, and the root configuration owns one `Occurrence` per instance with the
-component transform in package millimetres (`visible=False` for hidden
-components; suppressed components are left out). Nested occurrences are
-named `<sub>-<m>/<name>-<n>` and carry their placement in the root assembly.
+For an assembly the root product is an `assembly` and every component
+instance that the display stream or the `FaceTessellations` directory records
+is an `Occurrence` with the component transform in package millimetres
+(`visible=False` for hidden components; suppressed components are left out).
+Instances of the same component (the same document and configuration showing
+the same tables) share one `part` product with a configuration and, when it
+has geometry, a body. A sub-assembly is an `assembly` product with its own
+configuration and occurrence, and the instances inside it are listed in its
+configuration: the package nests the way the assembly does. An instance keeps
+its placement in the root assembly's coordinates, so a sub-assembly
+occurrence is placed with the identity and only groups what is under it, and
+two placements of the same sub-assembly are two products.
 Face tables that cannot be joined to a placed instance (a record without a
 readable placement and without an entry in the component tree, tables ahead
 of the first record) stay at their stored coordinates in a root body and are
 reported. `metadata.placement_source` tells which layout the file used, and
 the bounds of the visualization are those of the placed assembly.
+
+A component the assembly holds no display data for is an occurrence too: a
+product and a configuration without a body, at the placement the component
+tree gives it, and no node in the GLB. An assembly whose file holds no
+display data at all (no tessellation of any component) maps to its product
+structure alone: one occurrence per component of the component tree, no
+bodies and no visualization, `metadata.placement_source` `component_tree`,
+next to the preview image when the file has one.
 
 The GLB has one shared vertex set in millimetres, one TRIANGLES primitive per
 saved colour whose `extras.ranges` list `[pick_id, first_index, index_count]`
@@ -98,7 +111,9 @@ per face table, and one LINES primitive with the face outlines. The pick id
 is the 1-based position of the face table in sldkit's `mesh.parts`. Node `0`
 converts package units to glTF metres and Y-up exactly as the STEP adapter
 does; SOLIDWORKS coordinates are passed through unchanged, so a part and the
-STEP exported from it land in the same place.
+STEP exported from it land in the same place. In an assembly every drawn
+instance is a node with its occurrence id in `extras.id`; a sub-assembly is a
+node without a mesh or a matrix that holds the nodes under it.
 
 ## Options
 
@@ -136,12 +151,13 @@ include_preview=True, limit_profile="service")`:
 | `SLDASM_PLACEMENT_BY_TREE_ORDER` | warning | `FaceTessellations` occurrences whose saved names match no component (the components were renamed after the display data was saved) were placed by their position in the component tree; only when the directory lists exactly the tree's part occurrences in order. |
 | `SLDASM_PLACEMENT_UNRESOLVED` | warning | Some face tables could not be joined to a placed instance (no readable placement, unmatched records); they stay at stored coordinates. |
 | `SLDASM_COMPONENTS_SKIPPED` | info | Hidden and suppressed component instances are left out of the visualization. |
-| `SLDASM_COMPONENTS_WITHOUT_DISPLAY` | warning | Components that are neither hidden nor suppressed have no display data in the assembly (no instance of their document was saved with tables); they are missing from the visualization. |
+| `SLDASM_COMPONENTS_WITHOUT_DISPLAY` | warning | The assembly holds no display data for `details.count` components that are neither hidden nor suppressed. They are kept in the product structure and are missing from the visualization. `details.all` is true when the file holds no display data at all (`details.source` `component_tree`). |
+| `SLDASM_COMPONENTS_WITHOUT_BODIES` | info | `details.count` components have nothing to display: the component tree has a modification stamp for their model (SOLIDWORKS has had it loaded) and no bounding box, or one without volume (parts of sketches or reference geometry). They are kept in the product structure and are not counted as missing. Only told apart where the tree records bounding boxes for components. |
 | `SLDPRT_ASSEMBLY_PLACEMENT_UNVERIFIED` | warning | Only when nothing could be placed: the stored display tables are shown as they are. |
-| `SLDPRT_PREVIEW_ONLY` | warning | No display mesh could be read; only the preview image and metadata are available. |
+| `SLDPRT_PREVIEW_ONLY` | warning | No display mesh could be read; only the preview image and metadata are available. `details.reason` is `display_not_saved` for an assembly whose file holds no display data; its product structure is available too. |
 | `SLDPRT_PREVIEW_UNREADABLE` | warning | The saved preview image could not be extracted or decoded. |
 | `SLDPRT_PROPERTIES_NOT_READ` | warning | The metadata parse failed; the mesh is still written. |
-| `SLDPRT_NO_DISPLAY_DATA` | error | Neither display meshes nor a preview image exist; only metadata was read. |
+| `SLDPRT_NO_DISPLAY_DATA` | error | Neither display meshes nor a preview image exist; only metadata was read (and, with `details.reason` `display_not_saved`, the product structure of the assembly). |
 
 Other `display.*` diagnostics from sldkit are passed through as
 `SLDPRT_DISPLAY_<CODE>` with sldkit's severity and the original code in
@@ -159,9 +175,10 @@ Other `display.*` diagnostics from sldkit are passed through as
   assemblies place nested occurrences through
   `swXmlContents/COMPINSTANCETREE`; an occurrence whose chain is missing there
   stays at its stored coordinates.
-- Components that the file saved without tables (hidden, suppressed or
-  lightweight at save time) have no geometry here; the sections save no
-  colours, so these assemblies use the default face colour.
+- A component the file holds no tables for has no geometry here, whatever
+  its own part file contains: the adapter reads the one assembly file and
+  does not open the files of its components. `FaceTessellations` sections
+  save no colours, so these assemblies use the default face colour.
 - Configurations are not resolved: the display streams that SOLIDWORKS saved
   are returned, and a document with several mesh-bearing streams is flagged.
 - Colours follow sldkit's saved precedence (body, feature, face); textures

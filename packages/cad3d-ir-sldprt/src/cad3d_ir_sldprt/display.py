@@ -14,6 +14,7 @@ from __future__ import annotations
 import sys
 from array import array
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -249,25 +250,56 @@ def _instance_slices(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class AssemblyNode:
+    """One component instance to render: a GLB node with a mesh.
+
+    ``name`` is the node's name (the instance label by default) and ``parent``
+    the ``node_id`` of the sub-assembly group the node sits under (``None``
+    for the root).
+    """
+
+    instance: Any
+    product_id: str
+    occurrence_id: str
+    body_id: str
+    name: str | None = None
+    parent: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AssemblyGroup:
+    """One sub-assembly: a GLB node without geometry that holds instances."""
+
+    name: str
+    node_id: str
+    product_id: str
+    parent: str | None = None
+
+
 def build_assembly_glb(
     result: Any,
     *,
     name: str,
     root_product_id: str,
     root_body_id: str,
-    items: list[tuple[Any, str, str, str]],
+    items: Sequence[AssemblyNode | tuple[Any, str, str, str]],
     unplaced_parts: list[int],
     include_edges: bool,
     generator: str,
     root_extras: dict[str, Any] | None = None,
+    groups: Sequence[AssemblyGroup] = (),
 ) -> DisplayGlb:
     """Write an assembly as one node per placed component instance.
 
-    ``items`` are ``(instance, product_id, occurrence_id, body_id)`` for the
-    instances to render; each gets its own vertex set, one TRIANGLES primitive
-    per saved colour, an outline primitive and a node carrying the component
-    transform. ``unplaced_parts`` are face-table indices that stay in stored
-    coordinates under the root.
+    ``items`` are the instances to render (an :class:`AssemblyNode`, or the
+    plain ``(instance, product_id, occurrence_id, body_id)``); each gets its
+    own vertex set, one TRIANGLES primitive per saved colour, an outline
+    primitive and a node carrying the component transform. ``groups`` are the
+    sub-assemblies: each becomes a node without a mesh or a matrix (instances
+    keep their placement in the root assembly's coordinates), written just
+    before the first node under it. ``unplaced_parts`` are face-table indices
+    that stay in stored coordinates under the root.
     """
     mesh = result.mesh
     if mesh is None or not result.positions:
@@ -351,7 +383,34 @@ def build_assembly_glb(
     # The builder only knows the stored coordinates of each mesh; the bounds of
     # the assembly are those of the meshes where their nodes place them.
     placed_bounds: Bounds | None = None
-    for instance, product_id, occurrence_id, body_id in items:
+    group_by_id = {group.node_id: group for group in groups}
+    group_nodes: dict[str, int] = {}
+
+    def group_node(node_id: str | None) -> int | None:
+        """The node of a sub-assembly, written (with its ancestors) on first use."""
+        if node_id is None:
+            return None
+        chain: list[AssemblyGroup] = []
+        current: str | None = node_id
+        while current is not None and current not in group_nodes:
+            group = group_by_id[current]
+            chain.append(group)
+            current = group.parent
+        for group in reversed(chain):
+            group_nodes[group.node_id] = builder.add_node(
+                group.name,
+                parent=None if group.parent is None else group_nodes[group.parent],
+                extras={"id": group.node_id, "product": group.product_id},
+            )
+        return group_nodes[node_id]
+
+    for item in items:
+        if isinstance(item, tuple):
+            item = AssemblyNode(*item)
+        instance = item.instance
+        product_id = item.product_id
+        occurrence_id = item.occurrence_id
+        body_id = item.body_id
         key = tuple(instance.part_indices)
         if not key:
             continue
@@ -365,8 +424,9 @@ def build_assembly_glb(
             shared[key] = entry
         glb_mesh, local_bounds = entry
         builder.add_node(
-            instance.label,
+            instance.label if item.name is None else item.name,
             mesh=glb_mesh,
+            parent=group_node(item.parent),
             matrix=instance.matrix if instance.placed else None,
             extras={"id": occurrence_id, "product": product_id},
         )
@@ -412,6 +472,8 @@ __all__ = [
     "DEFAULT_FACE_COLOR",
     "EDGE_COLOR",
     "DisplayGlb",
+    "AssemblyGroup",
+    "AssemblyNode",
     "build_assembly_glb",
     "build_display_glb",
     "color_key",

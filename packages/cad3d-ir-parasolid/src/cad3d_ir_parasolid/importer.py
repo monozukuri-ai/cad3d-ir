@@ -5,8 +5,8 @@ into exact OCCT shapes (``to_occt``, metres to millimetres, dropping the faces
 whose construction fails), places them by the assembly instances the file
 stores and writes one glTF binary with the same conventions as the STEP
 adapter. Colours and names come from the system attributes
-(``SDL/TYSA_COLOUR``, ``SDL/TYSA_NAME``); the other attributes are reported
-but not mapped.
+(``SDL/TYSA_COLOUR``, ``SDL/TYSA_NAME``) of bodies, faces, assemblies and
+instances; the other attributes are reported but not mapped.
 """
 
 from __future__ import annotations
@@ -75,7 +75,7 @@ from cad3d_ir_parasolid.shapes import (
 )
 
 ADAPTER_NAME = "cad3d-ir-parasolid"
-ADAPTER_VERSION = "0.3.2"
+ADAPTER_VERSION = "0.3.3"
 SOURCE_FORMAT = "x_t"
 BREP_MEDIA_TYPE = "application/vnd.opencascade.brep"
 BREP_ENCODING = "occt-brep-ascii-v1"
@@ -469,6 +469,9 @@ class Classification:
     coloured_bodies: int = 0
     coloured_faces: int = 0
     named_bodies: int = 0
+    # Names the name attributes give to assemblies and instances, by their id.
+    assembly_names: dict[int, str] = field(default_factory=dict)
+    instance_names: dict[int, str] = field(default_factory=dict)
 
     @property
     def converted(self) -> list[BodyRecord]:
@@ -496,6 +499,14 @@ def classify(source: ParasolidSource) -> Classification:
         if not _is_mapped_identifier(item.identifier):
             result.unmapped_identifiers[item.identifier] += 1
         by_owner.setdefault((item.owner.kind.value, item.owner.id), []).append(item)
+    for assembly in model.assemblies:
+        name = attribute_name(by_owner.get(("assembly", assembly.id), []))
+        if name is not None:
+            result.assembly_names[assembly.id] = name
+    for instance in model.instances:
+        name = attribute_name(by_owner.get(("instance", instance.id), []))
+        if name is not None:
+            result.instance_names[instance.id] = name
 
     region_body = {region.id: region.body for region in model.regions}
     face_body: dict[int, int] = {}
@@ -1017,11 +1028,21 @@ def map_source(
         else:
             node.product_id = root_product_id
 
+    def assembly_name(assembly_id: int | None) -> str:
+        named = classification.assembly_names.get(assembly_id)  # type: ignore[arg-type]
+        return named or f"assembly {assembly_id}"
+
     def node_name(node: _Node) -> str:
+        # An instance named in the file keeps that name; otherwise a placement
+        # is called after what it places.
+        if node.instance_id is not None:
+            named = classification.instance_names.get(node.instance_id)
+            if named:
+                return named
         if node.body_id is not None:
             body = by_id.get(node.body_id)
             return body.label if body is not None else f"body {node.body_id}"
-        return f"assembly {node.assembly_id}"
+        return assembly_name(node.assembly_id)
 
     def node_extras(node: _Node) -> dict[str, Any]:
         body_ir_id = None if node.body_id is None else ir_body_id.get(node.body_id)
@@ -1286,7 +1307,7 @@ def map_source(
         product_definitions.append(
             ProductDefinition(
                 id=product_of_assembly[assembly_id],
-                name=f"assembly {assembly_id}",
+                name=assembly_name(assembly_id),
                 kind="assembly",
                 source_document_id=source_id,
                 default_configuration_id=configuration_of_assembly[assembly_id],
@@ -1667,6 +1688,8 @@ def map_source(
         "coloured_bodies": classification.coloured_bodies,
         "coloured_faces": classification.coloured_faces,
         "named_bodies": classification.named_bodies,
+        "named_assemblies": len(classification.assembly_names),
+        "named_instances": len(classification.instance_names),
         "attribute_identifiers": dict(classification.attribute_identifiers),
         "unique_meshes": len(shapes_by_key),
         "triangles": 0 if glb_result is None else glb_result.triangle_count,

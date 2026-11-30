@@ -52,8 +52,15 @@ from cad3d_ir_sldprt.assembly import (
     PlacedInstance,
     instance_colors,
     resolve_layout,
+    resolve_tree_layout,
 )
-from cad3d_ir_sldprt.display import DisplayGlb, build_assembly_glb, build_display_glb
+from cad3d_ir_sldprt.display import (
+    AssemblyGroup,
+    AssemblyNode,
+    DisplayGlb,
+    build_assembly_glb,
+    build_display_glb,
+)
 from cad3d_ir_sldprt.errors import (
     SldprtReadError,
     UnsupportedDocumentKindError,
@@ -62,9 +69,11 @@ from cad3d_ir_sldprt.errors import (
 from cad3d_ir_sldprt.preview import PreviewImage, preview_image
 
 ADAPTER_NAME = "cad3d-ir-sldprt"
-ADAPTER_VERSION = "0.4.1"
+ADAPTER_VERSION = "0.4.3"
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
+# A component instance is named ``<component>-<instance number>``.
+_INSTANCE_NAME_RE = re.compile(r"^(?P<stem>.+)-[0-9]+$")
 _MAX_PROPERTIES = 200
 _MAX_PROPERTY_CHARS = 2000
 _SEVERITIES = {"info", "warning", "error"}
@@ -364,7 +373,13 @@ def _display_diagnostics(
 
 @dataclass(frozen=True, slots=True)
 class _AssemblyItem:
-    """A component instance with the IR identifiers it will take."""
+    """A component instance with the IR identifiers it will take.
+
+    Instances of the same component (the same definition showing the same
+    tables) share one product, configuration and body; ``first`` marks the
+    instance that introduces them. ``segments`` are the sub-assemblies above
+    the instance, outermost first, and ``name`` its own name among them.
+    """
 
     instance: PlacedInstance
     suffix: str
@@ -372,6 +387,9 @@ class _AssemblyItem:
     configuration_id: str
     occurrence_id: str
     body_id: str
+    first: bool = True
+    segments: tuple[str, ...] = ()
+    name: str = ""
 
     @property
     def occurs(self) -> bool:
@@ -386,10 +404,116 @@ class _AssemblyItem:
         )
 
 
+@dataclass(slots=True, eq=False)
+class _SubAssembly:
+    """A sub-assembly of the instance paths (index 0 is the root assembly).
+
+    ``entries`` are its children in the order the assembly lists them:
+    sub-assemblies and the component instances directly under it.
+    """
+
+    index: int
+    name: str
+    parent: _SubAssembly | None
+    entries: list[_SubAssembly | _AssemblyItem] = field(default_factory=list)
+    visible: bool = False
+
+    @property
+    def depth(self) -> int:
+        depth = 0
+        parent = self.parent
+        while parent is not None:
+            depth += 1
+            parent = parent.parent
+        return depth
+
+
+def _subassemblies(
+    items: list[_AssemblyItem],
+) -> tuple[list[_SubAssembly], dict[str, _SubAssembly]]:
+    """Arrange the occurring instances under the sub-assemblies of their paths.
+
+    Returns the sub-assemblies (the root first, every parent before its
+    children) and the one each instance sits under, by occurrence id.
+    """
+    root = _SubAssembly(index=0, name="", parent=None)
+    found = [root]
+    by_key: dict[tuple[str, ...], _SubAssembly] = {(): root}
+    holder: dict[str, _SubAssembly] = {}
+    for item in items:
+        if not item.occurs:
+            continue
+        current = root
+        for length in range(1, len(item.segments) + 1):
+            child = by_key.get(item.segments[:length])
+            if child is None:
+                child = _SubAssembly(
+                    index=len(found), name=item.segments[length - 1], parent=current
+                )
+                found.append(child)
+                by_key[item.segments[:length]] = child
+                current.entries.append(child)
+            current = child
+        current.entries.append(item)
+        holder[item.occurrence_id] = current
+        if not item.instance.hidden:
+            above: _SubAssembly | None = current
+            while above is not None and not above.visible:
+                above.visible = True
+                above = above.parent
+    return found, holder
+
+
+# Assemblies saved by SOLIDWORKS 2023 and later keep the tessellation of their
+# components in ``FaceTessellations`` streams; their ``DisplayLists`` stream
+# holds the environment only.
+_FACE_TESSELLATIONS_VERSION = 16000
+# Every face table starts its triangle strips with this descriptor.
+_TABLE_DESCRIPTOR = bytes.fromhex("040000000800000002000000")
+
+
+def _display_not_saved(source: SldprtSource) -> bool:
+    """Whether an assembly without display meshes holds no display data at all.
+
+    The file then has nothing to decode: no display stream, or (2023 and
+    later) the environment stream alone, without a tessellation stream and
+    without a single face table in it. A stream that holds tables and could
+    not be decoded is a different case and keeps its own diagnostics, as does
+    any unreadable display stream of an earlier release, where the tables are
+    in that stream.
+    """
+    codes = {str(item.code) for item in source.display.diagnostics}
+    if "display.no_display_data" in codes:
+        return True
+    if (source.internal_version or 0) < _FACE_TESSELLATIONS_VERSION:
+        return False
+    mesh = source.display.mesh
+    streams = [] if mesh is None else list(mesh.streams)
+    for stream in streams:
+        if str(stream.stream_path).startswith("FaceTessellations/"):
+            return False
+        try:
+            data = sldkit.extract_file(
+                source.path,
+                stream.entry_id,
+                mode="decoded",
+                profile=source.limit_profile,
+            ).data
+        except sldkit.SldkitError:
+            return False
+        if data is None or _TABLE_DESCRIPTOR in bytes(data):
+            return False
+    return True
+
+
 def _assembly_items(
     layout: AssemblyLayout, name_slug: str, key: str
 ) -> list[_AssemblyItem]:
     items: list[_AssemblyItem] = []
+    # Instances of one component share a product: the same definition (the
+    # document and configuration, or the owner of the tables) showing the
+    # same tables.
+    shared: dict[tuple[Any, ...], str] = {}
     for index, instance in enumerate(layout.instances, start=1):
         # An instance without a placement is not an occurrence: its tables stay
         # in the root body (``layout.unplaced_parts``) instead of being drawn
@@ -397,14 +521,25 @@ def _assembly_items(
         if not (instance.placed or instance.hidden or instance.suppressed):
             continue
         suffix = f"{slug(instance.record.name)}-{instance.record.number}-{key}-{index}"
+        definition = instance.record.definition
+        owner = suffix
+        first = True
+        if definition is not None:
+            share_key = (definition, tuple(instance.part_indices))
+            owner = shared.setdefault(share_key, suffix)
+            first = owner == suffix
+        *segments, name = instance.label.split("/")
         items.append(
             _AssemblyItem(
                 instance=instance,
                 suffix=suffix,
-                product_id=f"product-{suffix}",
-                configuration_id=f"configuration-{suffix}",
+                product_id=f"product-{owner}",
+                configuration_id=f"configuration-{owner}",
                 occurrence_id=f"occurrence-{suffix}",
-                body_id=f"body-{suffix}",
+                body_id=f"body-{owner}",
+                first=first,
+                segments=tuple(segments),
+                name=name,
             )
         )
     return items
@@ -514,19 +649,53 @@ def _assembly_diagnostics(
                 },
             )
         )
+    diagnostics.extend(_component_diagnostics(layout, items, source_id))
+    return diagnostics
+
+
+def _component_diagnostics(
+    layout: AssemblyLayout, items: list[_AssemblyItem], source_id: str
+) -> list[ImportDiagnostic]:
+    """Components that are in the assembly and not in the visualization."""
+    diagnostics: list[ImportDiagnostic] = []
     if layout.records_without_tables:
+        # ``all`` tells an assembly whose file holds no display data at all
+        # from one that misses the display data of some components.
         diagnostics.append(
             ImportDiagnostic(
                 code="SLDASM_COMPONENTS_WITHOUT_DISPLAY",
                 severity="warning",
                 action="skipped",
                 message=(
-                    f"{layout.records_without_tables} components have no display "
-                    "data saved in the assembly (not loaded when it was saved) and "
-                    "are missing from the visualization."
+                    f"The assembly holds no display data for "
+                    f"{layout.records_without_tables} of its components; they "
+                    "are kept in the product structure and are missing from "
+                    "the visualization."
                 ),
                 source_document_id=source_id,
-                details={"count": layout.records_without_tables},
+                details={
+                    "count": layout.records_without_tables,
+                    "source": layout.source,
+                    "all": layout.source == "component_tree",
+                },
+            )
+        )
+    if layout.components_without_bodies:
+        diagnostics.append(
+            ImportDiagnostic(
+                code="SLDASM_COMPONENTS_WITHOUT_BODIES",
+                severity="info",
+                action="preserved",
+                message=(
+                    f"{layout.components_without_bodies} components have nothing "
+                    "to display (no bodies: sketches or reference geometry "
+                    "only); they are kept in the product structure."
+                ),
+                source_document_id=source_id,
+                details={
+                    "count": layout.components_without_bodies,
+                    "source": layout.source,
+                },
             )
         )
     hidden = sum(
@@ -685,11 +854,33 @@ def _map_source(
             )
         except sldkit.SldkitError as exc:
             layout_error = str(exc)
+    elif is_assembly and _display_not_saved(source):
+        # Nothing to draw, but the component tree still says what the assembly
+        # consists of: its parts become occurrences without bodies.
+        try:
+            layout = resolve_tree_layout(
+                source.path, source.document, limit_profile=source.limit_profile
+            )
+        except sldkit.SldkitError:
+            layout = None
+    # An assembly whose file holds no display data: structure, no geometry.
+    structure_only = layout is not None and layout.source == "component_tree"
     assembly_items = (
         _assembly_items(layout, name_slug, key) if layout is not None else []
     )
     rendered_items = [item for item in assembly_items if item.renders]
     root_body_needed = not rendered_items or bool(layout and layout.unplaced_parts)
+    # Sub-assemblies only group their instances: an instance keeps its placement
+    # in the root assembly's coordinates and a sub-assembly occurrence is placed
+    # with the identity.
+    sub_assemblies, holder = _subassemblies(assembly_items)
+
+    def sub_assembly_occurrence_id(sub: _SubAssembly) -> str:
+        return f"occurrence-assembly-{sub.index}-{key}"
+
+    def parent_node(item: _AssemblyItem) -> str | None:
+        sub = holder[item.occurrence_id]
+        return None if sub.index == 0 else sub_assembly_occurrence_id(sub)
 
     source_properties: dict[str, Any] = {
         "envelope": source.envelope,
@@ -736,16 +927,15 @@ def _map_source(
         )
         for item in source.diagnostics
     ]
+    skipped_display_codes: set[str] = set()
+    if layout is not None and layout.placed_instances:
+        skipped_display_codes.add("display.assembly_placement_unverified")
+    if layout is not None and layout.source == "component_tree":
+        # The stream that "could not be read" is the environment stream of an
+        # assembly saved without tessellation: it never held any table.
+        skipped_display_codes.add("display.stream_unreadable")
     diagnostics.extend(
-        _display_diagnostics(
-            source,
-            source_id,
-            skip=(
-                frozenset({"display.assembly_placement_unverified"})
-                if layout is not None and layout.placed_instances
-                else frozenset()
-            ),
-        )
+        _display_diagnostics(source, source_id, skip=frozenset(skipped_display_codes))
     )
 
     bodies: list[Body] = []
@@ -785,13 +975,29 @@ def _map_source(
                     root_product_id=product_id,
                     root_body_id=body_id,
                     items=[
-                        (
-                            item.instance,
-                            item.product_id,
-                            item.occurrence_id,
-                            item.body_id,
+                        AssemblyNode(
+                            instance=item.instance,
+                            product_id=item.product_id,
+                            occurrence_id=item.occurrence_id,
+                            body_id=item.body_id,
+                            name=item.name,
+                            parent=parent_node(item),
                         )
                         for item in rendered_items
+                    ],
+                    groups=[
+                        AssemblyGroup(
+                            name=sub.name,
+                            node_id=sub_assembly_occurrence_id(sub),
+                            product_id=f"product-assembly-{sub.index}-{key}",
+                            parent=(
+                                None
+                                if sub.parent is None or sub.parent.index == 0
+                                else sub_assembly_occurrence_id(sub.parent)
+                            ),
+                        )
+                        for sub in sub_assemblies[1:]
+                        if sub.visible
                     ],
                     unplaced_parts=layout.unplaced_parts,
                     include_edges=options.mesh_include_edges,
@@ -919,7 +1125,13 @@ def _map_source(
                     source=source_ref,
                 )
             )
+        body_ids_done: set[str] = set()
         for item in rendered_items:
+            # Instances of one component share its body: the first one drawn
+            # names it and gives it its appearance.
+            if item.body_id in body_ids_done:
+                continue
+            body_ids_done.add(item.body_id)
             item_colors = instance_colors(mesh, item.instance)
             saved = {k: v for k, v in item_colors.items() if k is not None}
             item_appearance: str | None = None
@@ -1001,14 +1213,20 @@ def _map_source(
                 severity="warning",
                 action="skipped",
                 message=(
-                    "No display mesh could be read from this document; only the "
-                    "saved preview image and the document metadata are available."
+                    "The assembly holds no display data of its components; only "
+                    "the saved preview image, the product structure and the "
+                    "document metadata are available."
+                    if structure_only
+                    else "No display mesh could be read from this document; only "
+                    "the saved preview image and the document metadata are "
+                    "available."
                 ),
                 source_document_id=source_id,
                 details={
                     "envelope": source.envelope,
                     "display_status": source.display_status,
                     "legacy": source.envelope == "ole2_cfb",
+                    **({"reason": "display_not_saved"} if structure_only else {}),
                 },
             )
         )
@@ -1019,13 +1237,18 @@ def _map_source(
                 severity="error",
                 action="unresolved",
                 message=(
-                    "The document carries neither readable display meshes nor a "
-                    "preview image; only metadata was read."
+                    "The assembly holds neither display data of its components "
+                    "nor a preview image; only the product structure and the "
+                    "document metadata were read."
+                    if structure_only
+                    else "The document carries neither readable display meshes "
+                    "nor a preview image; only metadata was read."
                 ),
                 source_document_id=source_id,
                 details={
                     "envelope": source.envelope,
                     "display_status": source.display_status,
+                    **({"reason": "display_not_saved"} if structure_only else {}),
                 },
             )
         )
@@ -1033,6 +1256,9 @@ def _map_source(
             raise SldprtReadError(
                 f"no display data in SOLIDWORKS document: {source.path}"
             )
+
+    if structure_only and layout is not None:
+        diagnostics.extend(_component_diagnostics(layout, assembly_items, source_id))
 
     preview_length = 0
     if source.preview is not None:
@@ -1076,54 +1302,114 @@ def _map_source(
             name=configuration_names[0] if configuration_names else "Default",
             product_id=product_id,
             body_ids=[body.id for body in bodies if body.id == body_id],
-            occurrence_ids=[
-                item.occurrence_id for item in assembly_items if item.occurs
-            ],
+            occurrence_ids=[],
             source=source_ref,
         )
     ]
+
+    def entry_ids(sub: _SubAssembly) -> list[str]:
+        return [
+            sub_assembly_occurrence_id(entry)
+            if isinstance(entry, _SubAssembly)
+            else entry.occurrence_id
+            for entry in sub.entries
+        ]
+
+    configurations[0].occurrence_ids = entry_ids(sub_assemblies[0])
     occurrences: list[Occurrence] = []
+    rendered_bodies = {item.body_id for item in rendered_items}
+    defined_products: set[str] = set()
     for item in assembly_items:
         if not item.occurs:
             continue
         record = item.instance.record
+        if record.source_path is not None:
+            component_path: str | None = record.source_path
+        elif streams:
+            component_path = str(streams[record.stream_index].stream_path)
+        else:
+            component_path = None
         component_ref = SourceRef(
             document_id=source_id,
             source_kind="sldkit-assembly-component",
             source_id=record.path,
-            source_path=str(streams[record.stream_index].stream_path)
-            if streams
-            else None,
+            source_path=component_path,
         )
-        product_definitions.append(
-            ProductDefinition(
-                id=item.product_id,
-                name=record.name,
-                kind="part",
-                source_document_id=source_id,
-                default_configuration_id=item.configuration_id,
-                source=component_ref,
+        if item.product_id not in defined_products:
+            # The first occurring instance of a component defines its product;
+            # the body is there when any of its instances is drawn.
+            defined_products.add(item.product_id)
+            product_definitions.append(
+                ProductDefinition(
+                    id=item.product_id,
+                    name=record.name,
+                    kind="assembly" if record.kind == "assembly" else "part",
+                    source_document_id=source_id,
+                    default_configuration_id=item.configuration_id,
+                    source=component_ref,
+                )
             )
-        )
-        configurations.append(
-            Configuration(
-                id=item.configuration_id,
-                name="Default",
-                product_id=item.product_id,
-                body_ids=[item.body_id] if item.renders else [],
-                source=component_ref,
+            configurations.append(
+                Configuration(
+                    id=item.configuration_id,
+                    name="Default",
+                    product_id=item.product_id,
+                    body_ids=(
+                        [item.body_id] if item.body_id in rendered_bodies else []
+                    ),
+                    source=component_ref,
+                )
             )
-        )
         occurrences.append(
             Occurrence(
                 id=item.occurrence_id,
-                name=item.instance.label,
+                name=item.name,
                 product_id=item.product_id,
                 configuration_id=item.configuration_id,
                 transform=Transform(matrix=item.instance.matrix),
                 visible=not item.instance.hidden,
                 suppressed=False,
                 source=component_ref,
+            )
+        )
+    for sub in sub_assemblies[1:]:
+        sub_product_id = f"product-assembly-{sub.index}-{key}"
+        sub_configuration_id = f"configuration-assembly-{sub.index}-{key}"
+        sub_ref = SourceRef(
+            document_id=source_id,
+            source_kind="sldkit-assembly-component",
+            source_id=sub.name,
+        )
+        match = _INSTANCE_NAME_RE.match(sub.name)
+        product_definitions.append(
+            ProductDefinition(
+                id=sub_product_id,
+                name=match.group("stem") if match is not None else sub.name,
+                kind="assembly",
+                source_document_id=source_id,
+                default_configuration_id=sub_configuration_id,
+                source=sub_ref,
+            )
+        )
+        configurations.append(
+            Configuration(
+                id=sub_configuration_id,
+                name="Default",
+                product_id=sub_product_id,
+                occurrence_ids=entry_ids(sub),
+                source=sub_ref,
+            )
+        )
+        occurrences.append(
+            Occurrence(
+                id=sub_assembly_occurrence_id(sub),
+                name=sub.name,
+                product_id=sub_product_id,
+                configuration_id=sub_configuration_id,
+                transform=Transform(),
+                visible=sub.visible,
+                suppressed=False,
+                source=sub_ref,
             )
         )
     if layout is not None:
@@ -1168,8 +1454,13 @@ def _map_source(
         "configurations": len(configuration_names),
         "custom_properties": len(custom_properties),
         "products": len(product_definitions),
-        "parts": len(product_definitions) - 1 if is_assembly else 1,
-        "assemblies": 1 if is_assembly else 0,
+        "parts": (
+            sum(1 for product in product_definitions[1:] if product.kind == "part")
+            if is_assembly
+            else 1
+        ),
+        "assemblies": len(sub_assemblies) if is_assembly else 0,
+        "subassemblies": len(sub_assemblies) - 1,
         "occurrences": len(occurrences),
         "instances": len(assembly_items),
         "placed_instances": 0 if layout is None else len(layout.placed_instances),
@@ -1177,6 +1468,9 @@ def _map_source(
         "repeated_instances": 0 if layout is None else layout.repeated_placed,
         "components_without_display": (
             0 if layout is None else layout.records_without_tables
+        ),
+        "components_without_bodies": (
+            0 if layout is None else layout.components_without_bodies
         ),
         "unplaced_parts": 0 if layout is None else len(layout.unplaced_parts),
         "hidden_instances": sum(1 for item in assembly_items if item.instance.hidden),

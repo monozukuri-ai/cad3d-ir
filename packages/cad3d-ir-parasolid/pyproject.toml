@@ -1,6 +1,6 @@
 [project]
 name = "cad3d-ir-parasolid"
-version = "0.3.2"
+version = "0.3.3"
 description = "Parasolid transmit-file (X_T / X_B) importer for cad3d-ir through parasolid-kit"
 readme = "README.md"
 license = "MIT"

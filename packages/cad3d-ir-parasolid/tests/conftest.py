@@ -44,6 +44,16 @@ def assembly_path(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
+def named_assembly_path(tmp_path: Path) -> Path:
+    """The same assembly with name attributes on its assemblies and an instance.
+
+    Root assembly 21 is ``Top Unit``, sub-assembly 25 ``Pin Set`` and instance
+    22 of the disc ``Left Plate``; the disc itself is ``Plate`` in both files.
+    """
+    return _copy(tmp_path, "disc-assembly-named-13006.x_t")
+
+
+@pytest.fixture
 def unsupported_path(tmp_path: Path, box_path: Path) -> Path:
     """The box with its stream key moved to a schema no profile covers."""
     data = box_path.read_bytes().replace(b"SCH_3000000_30000", b"SCH_3000000_30900")

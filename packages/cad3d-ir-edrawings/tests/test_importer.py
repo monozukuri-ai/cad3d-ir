@@ -17,12 +17,20 @@ from cad3d_ir_edrawings import (
     UnsupportedIRVersionError,
     sniff,
 )
-from cad3d_ir_edrawings.importer import _Member, _Placement, limits_for, product_name
+from cad3d_ir_edrawings.importer import (
+    _component_tree,
+    _Member,
+    _Placement,
+    instance_label,
+    limits_for,
+    product_name,
+)
 from tests.synthetic import (
     configurations_hsf,
     empty_hsf,
     foreign_zip,
     model_hsf,
+    nested_hsf,
     prefixed_container,
     tiny_jpeg,
     zip_container,
@@ -400,3 +408,193 @@ def test_placement_colour_lookup_does_not_search_members_per_body() -> None:
     assert [placement.color_of(body) for body in range(count)] == colours
     # One pass over the members at most, however many bodies are looked up.
     assert Counted.passes <= 1
+
+
+def _tree(package) -> list[str]:
+    """The product graph as indented occurrence names, in configuration order."""
+    products = {p.id: p for p in package.product_definitions}
+    configurations = {c.id: c for c in package.configurations}
+    occurrences = {o.id: o for o in package.occurrences}
+    lines: list[str] = []
+
+    def walk(product_id: str, depth: int) -> None:
+        configuration = configurations[products[product_id].default_configuration_id]
+        for occurrence_id in configuration.occurrence_ids:
+            occurrence = occurrences[occurrence_id]
+            lines.append("  " * depth + occurrence.name)
+            walk(occurrence.product_id, depth + 1)
+
+    walk(package.roots[0].product_id, 0)
+    return lines
+
+
+def _node_tree(document: dict) -> list[str]:
+    lines: list[str] = []
+
+    def walk(index: int, depth: int) -> None:
+        node = document["nodes"][index]
+        lines.append("  " * depth + node["name"])
+        for child in node.get("children", []):
+            walk(child, depth + 1)
+
+    for child in document["nodes"][0].get("children", []):
+        walk(child, 0)
+    return lines
+
+
+def test_component_paths_become_nested_products(tmp_path: Path) -> None:
+    path = tmp_path / "Frame.easm"
+    path.write_bytes(nested_hsf())
+    output = tmp_path / "out"
+    result = _import(path, output)
+    package = result.package
+    validate_package(package, resource_root=output)
+
+    assert _tree(package) == [
+        "Plate-1",
+        "Sub-1",
+        "  Pin-1",
+        "  Pin-2",
+        "  Inner-1",
+        "    Pin-3",
+    ]
+    products = {p.name: p for p in package.product_definitions}
+    assert products["Sub"].kind == products["Inner"].kind == "assembly"
+    assert products["Pin"].kind == "part"
+    occurrences = {o.name: o for o in package.occurrences}
+    # A sub-assembly only groups: the placements keep the matrix the display
+    # bundle gives them, which is already in the root's coordinates.
+    identity = ((1.0, 0.0, 0.0, 0.0), (0.0, 1.0, 0.0, 0.0), (0.0, 0.0, 1.0, 0.0))
+    assert occurrences["Sub-1"].transform.matrix[:3] == identity
+    assert occurrences["Inner-1"].transform.matrix[:3] == identity
+    pin = occurrences["Pin-3"].transform.matrix
+    assert (pin[0][3], pin[1][3], pin[2][3]) == (50.0, 10.0, 0.0)
+    # The three pins still share one product and one mesh.
+    assert {occurrences[f"Pin-{n}"].product_id for n in (1, 2, 3)} == {
+        products["Pin"].id
+    }
+    assert occurrences["Sub-1"].source.source_kind == "edrawings-kit-component"
+
+    [visualization] = package.visualizations
+    resource = next(r for r in package.resources if r.id == visualization.resource_id)
+    payload = (output / resource.uri).read_bytes()
+    assert validate_glb_bytes(payload).valid
+    document = _json_chunk(payload)
+    assert _node_tree(document) == _tree(package)
+    nodes = {n["name"]: n for n in document["nodes"][1:]}
+    # Every node carries its occurrence, groups have neither mesh nor matrix.
+    assert {name: node["extras"]["id"] for name, node in nodes.items()} == {
+        name: occurrence.id for name, occurrence in occurrences.items()
+    }
+    assert "mesh" not in nodes["Sub-1"] and "matrix" not in nodes["Sub-1"]
+    assert nodes["Pin-1"]["mesh"] == nodes["Pin-3"]["mesh"]
+    assert nodes["Pin-3"]["matrix"][12:15] == [50.0, 10.0, 0.0]
+    assert visualization.statistics["nodes"] == 7
+    assert visualization.statistics["placements"] == 4
+    assert visualization.bounds.max == pytest.approx((51.0, 11.5, 4.0))
+
+    assert result.statistics["assemblies"] == 2
+    assert result.statistics["component_depth"] == 2
+    assert result.statistics["parts"] == 2
+    assert result.statistics["placements"] == 4
+    assert result.statistics["occurrences"] == 6
+
+
+def test_solidworks_instance_names_drop_their_owner(tmp_path: Path) -> None:
+    path = tmp_path / "Frame.easm"
+    path.write_bytes(nested_hsf(solidworks_names=True))
+    result = _import(path, tmp_path / "out")
+    assert _tree(result.package) == [
+        "Plate-1",
+        "Sub-1",
+        "  Pin-1",
+        "  Pin-2",
+        "  Inner-1",
+        "    Pin-3",
+    ]
+    names = {p.name for p in result.package.product_definitions[1:]}
+    assert names == {"Plate-1", "Pin", "Sub", "Inner"}
+    assert instance_label("Bolt-3@Sub-1") == "Bolt-3"
+    assert instance_label("Bolt-3") == "Bolt-3"
+    assert instance_label("mail@example") == "mail@example"
+
+
+def test_hidden_subassembly_is_kept_without_a_node(tmp_path: Path) -> None:
+    path = tmp_path / "Frame.easm"
+    path.write_bytes(nested_hsf(hidden_inner=True))
+    output = tmp_path / "out"
+    result = _import(path, output, include_hidden=True)
+    package = result.package
+    validate_package(package, resource_root=output)
+    occurrences = {o.name: o for o in package.occurrences}
+    assert occurrences["Pin-3"].visible is False
+    # Nothing under Inner-1 is shown, so it is hidden too and has no node.
+    assert occurrences["Inner-1"].visible is False
+    assert occurrences["Sub-1"].visible is True
+    [visualization] = package.visualizations
+    resource = next(r for r in package.resources if r.id == visualization.resource_id)
+    document = _json_chunk((output / resource.uri).read_bytes())
+    assert _node_tree(document) == ["Plate-1", "Sub-1", "  Pin-1", "  Pin-2"]
+
+    # Left out (the default), the hidden pin and its sub-assembly are not there.
+    result = _import(path, tmp_path / "b")
+    assert _tree(result.package) == ["Plate-1", "Sub-1", "  Pin-1", "  Pin-2"]
+
+
+def test_component_with_bodies_of_its_own_holds_them(tmp_path: Path) -> None:
+    path = tmp_path / "Frame.easm"
+    path.write_bytes(nested_hsf(own_body=True))
+    output = tmp_path / "out"
+    result = _import(path, output)
+    validate_package(result.package, resource_root=output)
+    # Sub-1 has a plate of its own next to its components: the sub-assembly
+    # holds it as a part of the same name.
+    assert _tree(result.package) == [
+        "Plate-1",
+        "Sub-1",
+        "  Sub-1",
+        "  Pin-1",
+        "  Pin-2",
+        "  Inner-1",
+        "    Pin-3",
+    ]
+    products = {p.id: p for p in result.package.product_definitions}
+    kinds = [
+        products[o.product_id].kind
+        for o in result.package.occurrences
+        if o.name == "Sub-1"
+    ]
+    assert sorted(kinds) == ["assembly", "part"]
+
+
+def test_component_tree_orders_parents_before_children() -> None:
+    def placement(index: int, name: str, path: str, visible: bool = True) -> _Placement:
+        item = _Placement(index=index, name=name, path=path, values=(1.0,) * 16)
+        item.members.append(
+            _Member(instance=index, body=0, color=None, visible=visible)
+        )
+        return item
+
+    placements = [
+        placement(0, "c", "a/b/c"),
+        placement(1, "d", "a/d", visible=False),
+        placement(2, "e", ""),
+        placement(3, "x", "elsewhere"),  # a path that does not end with the name
+    ]
+    components, holder = _component_tree(placements)
+    assert [(c.name, c.depth) for c in components] == [
+        ("", 0),
+        ("a", 1),
+        ("b", 2),
+        ("elsewhere", 1),
+    ]
+    assert all(c.parent is None or c.parent.index < c.index for c in components)
+    assert [holder[i].name for i in range(4)] == ["b", "a", "", "elsewhere"]
+    assert [c.visible for c in components] == [True, True, True, True]
+    # Children in the order the bundle first names them.
+    assert [getattr(e, "name", None) for e in components[0].entries] == [
+        "a",
+        "e",
+        "elsewhere",
+    ]
+    assert [getattr(e, "name", None) for e in components[1].entries] == ["b", "d"]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -24,9 +25,12 @@ from OCP.StepBasic import StepBasic_DocumentFile, StepBasic_SourceItem
 from OCP.STEPCAFControl import STEPCAFControl_Reader
 from OCP.STEPConstruct import STEPConstruct_ExternRefs
 from OCP.STEPControl import STEPControl_Controller
-from OCP.TCollection import TCollection_HAsciiString
+from OCP.TCollection import TCollection_ExtendedString, TCollection_HAsciiString
 from OCP.TColStd import TColStd_SequenceOfAsciiString
+from OCP.TDataStd import TDataStd_Name
+from OCP.TDF import TDF_ChildIterator
 
+from cad3d_ir_step.encoding import RAW_CODEPAGE, decode_raw, detect_codepage
 from cad3d_ir_step.errors import (
     StepReadError,
     UnsupportedIRVersionError,
@@ -46,6 +50,7 @@ from cad3d_ir_step.xde import (
 )
 
 _EXTERNAL_REFERENCE_SAMPLE = 50
+_CODEPAGE_PARAMETER = "read.step.codepage"
 _PATH_SEPARATORS = re.compile(r"[\\/]")
 
 
@@ -126,6 +131,48 @@ def _file_name(reference: str) -> str:
 
 def _transfer_step(path: Path, document: Any) -> XdeTransfer:
     STEPControl_Controller.Init_s()
+    # Strings written in a code page instead of the Part 21 escapes: the file
+    # is read with a code page that keeps their bytes, and the names are then
+    # decoded from the code page the bytes point to. The OCCT setting is
+    # process-wide, so it is put back once this file is transferred.
+    codepage = detect_codepage(path)
+    if codepage is None:
+        return _transfer_step_document(path, document)
+    previous = Interface_Static.CVal_s(_CODEPAGE_PARAMETER)
+    if not Interface_Static.SetCVal_s(_CODEPAGE_PARAMETER, RAW_CODEPAGE):
+        return _transfer_step_document(path, document)
+    try:
+        transfer = _transfer_step_document(path, document)
+    finally:
+        Interface_Static.SetCVal_s(_CODEPAGE_PARAMETER, previous)
+    _decode_names(document, codepage)
+    return replace(
+        transfer,
+        text_codepage=codepage,
+        external_references=tuple(
+            decode_raw(name, codepage) for name in transfer.external_references
+        ),
+    )
+
+
+def _decode_names(document: Any, codepage: str) -> None:
+    """Rewrite every name of the document from the raw bytes it was read as."""
+    identifier = TDataStd_Name.GetID_s()
+    iterator = TDF_ChildIterator(document.Main(), True)
+    while iterator.More():
+        label = iterator.Value()
+        # Asking a label for an attribute it does not have crashes in OCP.
+        if label.IsAttribute(identifier):
+            attribute = TDataStd_Name()
+            label.FindAttribute(identifier, attribute)
+            raw = attribute.Get().ToExtString()
+            text = decode_raw(raw, codepage)
+            if text != raw:
+                TDataStd_Name.Set_s(label, TCollection_ExtendedString(text, True))
+        iterator.Next()
+
+
+def _transfer_step_document(path: Path, document: Any) -> XdeTransfer:
     # AP242 tessellated geometry (TRIANGULATED_FACE etc.) becomes faces that
     # carry a triangulation and no surface. OCCT 7.9 reads it by default; set
     # it explicitly so a different default does not silently drop such files.
@@ -308,6 +355,23 @@ class StepImporter:
                             },
                         )
                     )
+                if xde.text_codepage is not None:
+                    diagnostics.append(
+                        ImportDiagnostic(
+                            code="STEP_TEXT_CODEPAGE_ASSUMED",
+                            severity="info",
+                            action="normalized",
+                            message=(
+                                "The strings of the STEP file are written in a "
+                                "code page instead of the Part 21 escapes; they "
+                                f"were read as {xde.text_codepage}, which is a "
+                                "guess from their bytes."
+                            ),
+                            source_document_id=source_id,
+                            details={"codepage": xde.text_codepage},
+                        )
+                    )
+                text_codepage = xde.text_codepage
                 package = map_xde(
                     xde,
                     source=source,
@@ -351,6 +415,7 @@ class StepImporter:
             "source_length_units": list(xde.source_length_units),
             "step_schemas": list(header.schemas),
             "external_references": len(external_references),
+            "text_codepage": text_codepage,
             **package_statistics(package),
         }
         return ImportResult(

@@ -226,6 +226,50 @@ def test_assembly_instances_become_occurrences(
     assert statistics["schema_key"] == "SCH_1300000_13006"
 
 
+def test_assemblies_and_instances_take_their_names_from_the_file(
+    assembly_path: Path, named_assembly_path: Path, tmp_path: Path
+) -> None:
+    def names(path: Path, output: Path):
+        result = _import(path, output)
+        package = result.package
+        validate_package(package, resource_root=output)
+        products = {p.id: p.name for p in package.product_definitions}
+        occurrences = [(o.name, products[o.product_id]) for o in package.occurrences]
+        nodes = [
+            n["name"]
+            for n in _json_chunk(_visualization_payload(result, output))["nodes"]
+        ]
+        return sorted(products.values()), occurrences, nodes, result.statistics
+
+    products, occurrences, nodes, statistics = names(
+        named_assembly_path, tmp_path / "named"
+    )
+    stem = named_assembly_path.stem
+    assert products == sorted([stem, "Top Unit", "Pin Set", "Plate"])
+    # An occurrence is called after the instance when the file names it, and
+    # after what it places otherwise.
+    assert occurrences == [
+        ("Top Unit", "Top Unit"),
+        ("Left Plate", "Plate"),
+        ("Pin Set", "Pin Set"),
+        ("Plate", "Plate"),
+    ]
+    assert nodes[1:] == ["Top Unit", "Left Plate", "Pin Set", "Plate"]
+    assert statistics["named_assemblies"] == 2 and statistics["named_instances"] == 1
+    assert statistics["named_bodies"] == 1
+
+    # Without name attributes the assemblies keep their numbered names.
+    products, occurrences, nodes, statistics = names(assembly_path, tmp_path / "plain")
+    assert products == sorted([assembly_path.stem, "assembly 0", "assembly 1", "Plate"])
+    assert [name for name, _product in occurrences] == [
+        "assembly 0",
+        "Plate",
+        "assembly 1",
+        "Plate",
+    ]
+    assert statistics["named_assemblies"] == 0 and statistics["named_instances"] == 0
+
+
 def test_transform_matrix_scales_the_translation_to_millimetres(
     assembly_path: Path,
 ) -> None:

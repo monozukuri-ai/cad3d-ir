@@ -270,7 +270,9 @@ def display_record_assembly_document(
     instance of the same document and configuration, or a component saved
     without display data). ``readable=False`` writes a placement the reader
     cannot use, ``marker=True`` a record that names no document (the feature
-    tree's folders and patterns have such records).
+    tree's folders and patterns have such records). ``loaded=True`` gives the
+    item's model the modification stamp of the component tree and ``bounds``
+    (six tokens, metres) its bounding box.
 
     Records are written in tree order, sub-assemblies included, each with its
     placement in the root assembly's coordinates. ``name_after_header`` writes
@@ -317,10 +319,15 @@ def display_record_assembly_document(
         if key not in model_ids:
             model_ids[key] = f"m{len(model_ids) + 1}"
             body = references(item["children"]) if kind == "ASSEMBLY" else ""
+            saved = ""
+            if item.get("loaded"):
+                saved += ' swLastModifiedStamp="7" swConfigurationFlags="0"'
+            if item.get("bounds"):
+                saved += f' swBoundingBox="{item["bounds"]}"'
             models.append(
                 f'<swModel id="{model_ids[key]}" '
                 f'swFileRef="{file_id(item["name"], kind)}" '
-                f'swConfigurationName="{configuration}">{body}</swModel>'
+                f'swConfigurationName="{configuration}"{saved}>{body}</swModel>'
             )
         return model_ids[key]
 
@@ -419,6 +426,10 @@ def face_tessellation_assembly_document(
     *,
     assembly: str = "Frame",
     subassemblies: list[dict] | None = None,
+    version: int | None = None,
+    tessellation: bool = True,
+    environment: bool = True,
+    environment_extra: bytes = b"",
 ) -> bytes:
     """A SOLIDWORKS 2023-style assembly saved with ``FaceTessellations``.
 
@@ -432,6 +443,15 @@ def face_tessellation_assembly_document(
     renames an item in the component tree only (the directory keeps ``name``),
     and ``tree_only=True`` lists an item in the component tree but not in the
     directory.
+
+    ``loaded=True`` gives an item's model the modification stamp the tree
+    keeps for a component that was loaded when the assembly was saved, and
+    ``bounds`` (six tokens, metres) its bounding box. ``version`` names the
+    internal version (``16000`` is SOLIDWORKS 2023). ``tessellation=False``
+    leaves out the ``FaceTessellations`` streams, as in an assembly saved
+    without the display data of its components, and ``environment=False``
+    leaves out the ``DisplayLists`` stream too. ``environment_extra`` is
+    appended to the ``DisplayLists`` stream.
     """
     subassemblies = subassemblies or []
     files = [f'<swFile id="0" swDocType="ASSEMBLY" swPath="C:\\{assembly}.SLDASM"/>']
@@ -459,13 +479,19 @@ def face_tessellation_assembly_document(
 
     part_models: dict[str, str] = {}
 
-    def part_model(name: str) -> str:
+    def part_model(item: dict) -> str:
+        name = tree_name(item)
         if name not in part_models:
             ref = file_id(name, "PART")
             part_models[name] = f"m{ref}"
+            saved = ""
+            if item.get("loaded"):
+                saved += ' swLastModifiedStamp="7" swConfigurationFlags="0"'
+            if item.get("bounds"):
+                saved += f' swBoundingBox="{item["bounds"]}"'
             models.append(
                 f'<swModel id="m{ref}" swFileRef="{ref}" '
-                'swConfigurationName="Default"/>'
+                f'swConfigurationName="Default"{saved}/>'
             )
         return part_models[name]
 
@@ -476,7 +502,7 @@ def face_tessellation_assembly_document(
     root_references: list[str] = []
     for item in instances:
         sw_id += 1
-        root_references.append(reference(item, part_model(tree_name(item)), sw_id))
+        root_references.append(reference(item, part_model(item), sw_id))
     for sub in subassemblies:
         sw_id += 1
         sub_model = f"s{file_id(tree_name(sub), 'ASSEMBLY')}"
@@ -486,7 +512,7 @@ def face_tessellation_assembly_document(
             if child.get("omit_reference"):
                 continue
             sw_id += 1
-            children.append(reference(child, part_model(tree_name(child)), sw_id))
+            children.append(reference(child, part_model(child), sw_id))
         models.append(
             f'<swModel id="{sub_model}" '
             f'swFileRef="{file_id(tree_name(sub), "ASSEMBLY")}" '
@@ -547,11 +573,18 @@ def face_tessellation_assembly_document(
         stream += struct.pack("<I", ordinal) + ident + struct.pack("<I", len(faces))
         stream += b"".join(faces) + struct.pack("<I", 7)
 
-    environment = class_declaration(b"uoTempAssemblySHDData_c") + mfc_string(assembly)
-    return (
-        document_header("ASSEMBLY")
-        + modern_frame("swXmlContents/COMPINSTANCETREE", xml.encode())
-        + modern_frame("Contents/DisplayLists", environment)
-        + modern_frame("FaceTessellations/Directory", directory)
-        + modern_frame(f"FaceTessellations/{stream_name}", stream)
-    )
+    document = document_header("ASSEMBLY")
+    if version is not None:
+        document += modern_frame(f"_MO_VERSION_{version}/Biography", b"saved")
+    document += modern_frame("swXmlContents/COMPINSTANCETREE", xml.encode())
+    if environment:
+        document += modern_frame(
+            "Contents/DisplayLists",
+            class_declaration(b"uoTempAssemblySHDData_c")
+            + mfc_string(assembly)
+            + environment_extra,
+        )
+    if tessellation:
+        document += modern_frame("FaceTessellations/Directory", directory)
+        document += modern_frame(f"FaceTessellations/{stream_name}", stream)
+    return document

@@ -76,9 +76,20 @@ land in the same place.
   placements of the same bodies share a product (`SCR083-9` and `SCR083-10`
   become two occurrences of `SCR083`). Each product has one configuration with
   its bodies; a body carries the most common saved colour as its appearance;
-- one `Occurrence` per placement under the root configuration, with the matrix
-  in package millimetres and `visible=False` for components eDrawings hides
-  (only with `include_hidden=True`; by default they are left out);
+- one `Occurrence` per placement, with the matrix in package millimetres and
+  `visible=False` for components eDrawings hides (only with
+  `include_hidden=True`; by default they are left out);
+- one `assembly` product and occurrence per sub-assembly. The kit names the
+  components above every placement (`Frame-1/Bracket-2/Bolt-3`); each prefix
+  of such a path is a sub-assembly, and its configuration lists the
+  sub-assemblies and placements directly under it in the order the display
+  bundle first names them. The placements keep their matrices in the root's
+  coordinates (the bundle has no matrix per sub-assembly), so a sub-assembly
+  occurrence is placed with the identity and only groups what is under it. A
+  component that has bodies of its own next to sub-components holds them as a
+  part of the same name. Instance names written the SOLIDWORKS way
+  (`Bolt-3@Bracket-2`) drop the owner. Without component paths every
+  placement sits directly under the root;
 - one package `Visualization` pointing at the GLB with `triangles` (placed),
   `mesh_triangles` (unique), `line_segments`, `vertices`, `nodes`, `meshes`,
   `placements` and `bodies` statistics;
@@ -92,7 +103,10 @@ placement, with one TRIANGLES primitive per body (`extras.ranges` =
 `[[pick_id, 0, index_count]]`, the pick id being the 1-based kit body index)
 and one LINES primitive per body for the stored outline edges. One node per
 placement carries the occurrence id in `extras.id` and the converted matrix;
-placements of the same product with the same colours share the mesh.
+placements of the same product with the same colours share the mesh. A
+sub-assembly is a node without a mesh or a matrix (`extras.id` is its
+occurrence) that holds the nodes under it, so the GLB nests the way the
+product structure does; a sub-assembly with nothing shown has no node.
 
 ## Options
 
@@ -154,6 +168,9 @@ limit_profile="service", limits=None)`:
   stage.
 - Placements are estimated from the scene graph (see above). One saved
   configuration and one display state are shown per import.
+- Sub-assemblies come from the component names the file stores; a file
+  without them is flat. Two placements of the same sub-assembly are two
+  products: nothing in the display bundle says they are the same.
 - Colours follow the kit's precedence (inherited HSF colour, `materials.xml`
   entity, component `defaultcolor`); textures are not read.
 - The adapter is byte-faithful to the kit apart from the unit scale: normals and

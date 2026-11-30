@@ -123,7 +123,11 @@ def placed_bounds(bounds: Bounds | None, local: Bounds, matrix: Matrix4) -> Boun
 
 @dataclass(frozen=True, slots=True)
 class GlbPlacement:
-    """One GLB node: a placement of one or more kit bodies with their colours."""
+    """One GLB node: a placement of one or more kit bodies with their colours.
+
+    ``parent`` is the ``node_id`` of the sub-assembly group the node sits under
+    (``None`` for the root).
+    """
 
     name: str
     node_id: str
@@ -132,6 +136,17 @@ class GlbPlacement:
     bodies: tuple[int, ...]
     colors: tuple[ColorRGBA | None, ...]
     body_ids: tuple[str, ...]
+    parent: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class GlbGroup:
+    """One GLB node without geometry: a sub-assembly that holds placements."""
+
+    name: str
+    node_id: str
+    product_id: str
+    parent: str | None = None
 
 
 @dataclass(slots=True)
@@ -168,6 +183,7 @@ def build_display_glb(
     include_edges: bool,
     generator: str,
     root_extras: dict[str, Any] | None = None,
+    groups: Sequence[GlbGroup] = (),
 ) -> DisplayGlb:
     """Write the placements of one display bundle as a GLB with shared meshes.
 
@@ -177,7 +193,12 @@ def build_display_glb(
     (``extras.ranges`` = ``[[pick_id, 0, index_count]]`` where ``pick_id`` is
     the 1-based kit body index) and, when requested, one LINES primitive per
     body for the stored outline edges. A node per placement carries the
-    occurrence id in ``extras.id`` and the converted matrix.
+    occurrence id in ``extras.id`` and the converted matrix. ``groups`` are
+    the sub-assemblies: each becomes a node without a mesh or a matrix
+    (placements keep their matrices in the root's coordinates), and a
+    placement or group that names one as ``parent`` is nested under it. Nodes
+    follow the order of ``placements``; a group's node is written just before
+    the first node under it.
     """
     summary = display.summary
     builder = GlbBuilder(
@@ -199,6 +220,26 @@ def build_display_glb(
     placed_triangles = 0
     placed_segments = 0
     placement_count = 0
+    group_by_id = {group.node_id: group for group in groups}
+    group_nodes: dict[str, int] = {}
+
+    def group_node(node_id: str | None) -> int | None:
+        """The node of a sub-assembly, written (with its ancestors) on first use."""
+        if node_id is None:
+            return None
+        chain: list[GlbGroup] = []
+        current: str | None = node_id
+        while current is not None and current not in group_nodes:
+            group = group_by_id[current]
+            chain.append(group)
+            current = group.parent
+        for group in reversed(chain):
+            group_nodes[group.node_id] = builder.add_node(
+                group.name,
+                parent=None if group.parent is None else group_nodes[group.parent],
+                extras={"id": group.node_id, "product": group.product_id},
+            )
+        return group_nodes[node_id]
 
     def vertex_set(body: int) -> tuple[int, Bounds | None]:
         cached = vertex_sets.get(body)
@@ -287,6 +328,7 @@ def build_display_glb(
         builder.add_node(
             placement.name,
             mesh=mesh,
+            parent=group_node(placement.parent),
             matrix=None if placement.matrix == IDENTITY else placement.matrix,
             extras={"id": placement.node_id, "product": placement.product_id},
         )
@@ -315,6 +357,7 @@ __all__ = [
     "EDGE_COLOR",
     "IDENTITY",
     "DisplayGlb",
+    "GlbGroup",
     "GlbPlacement",
     "build_display_glb",
     "color_key",

@@ -37,6 +37,14 @@ A top-level occurrence is placed with its component's ``swTransform``; a
 nested one composes the sub-assembly's transform with the child
 ``swReference`` transforms that ``swXmlContents/COMPINSTANCETREE`` lists under
 the sub-assembly's ``swModel``, root first.
+
+A component can be in the assembly without any table to display: a hidden or
+suppressed one, a part that has no bodies, or any component of an assembly
+that was saved without the tessellation of its components. Such a component
+stays in the layout, without tables, where the component tree places it. The
+tree also tells the parts with nothing to display (a model SOLIDWORKS has had
+loaded, with no bounding box or one without volume) from the components whose
+display data the file does not hold (:meth:`ComponentTree.nothing_to_display`).
 """
 
 from __future__ import annotations
@@ -74,6 +82,7 @@ _MAX_COMPONENT_TREE_BYTES = 64 * 1024 * 1024
 _RECORD_HEADER_STRINGS = 8
 _RECORD_HEADER_BYTES = 4096
 _DEFINITION_SUFFIXES = (".sldprt", ".sldasm")
+_DOCUMENT_KINDS = {"PART": "part", "ASSEMBLY": "assembly"}
 _ROTATION_TOLERANCE = 1e-6
 _MAX_TRANSLATION_M = 1.0e6
 IDENTITY: Matrix4 = (
@@ -83,6 +92,8 @@ IDENTITY: Matrix4 = (
     (0.0, 0.0, 0.0, 1.0),
 )
 _IDENTITY_ROTATION = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+# A bounding box thinner than this (mm) in any direction encloses no volume.
+_FLAT_EXTENT_MM = 1e-6
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,11 +112,16 @@ class InstanceRecord:
     chain: tuple[tuple[str, int], ...] = ()
     #: The placement the record stores (root assembly coordinates, mm), if readable.
     matrix: Matrix4 | None = None
-    #: The file and configuration the record refers to. Instances with the same
-    #: definition display the same face tables.
+    #: What the instance is an instance of: the file and configuration a
+    #: ``DisplayLists`` record names, the owner of the tables in a
+    #: ``FaceTessellations`` directory, or the model of the component tree.
+    #: Instances with the same definition are the same component.
     definition: tuple[str, str | None] | None = None
     #: ``"part"`` or ``"assembly"`` by the referenced file, when the record names one.
     kind: str | None = None
+    #: The stream the record was read from when that is not a display stream
+    #: (a component known from the component tree only).
+    source_path: str | None = None
 
 
 @dataclass(slots=True)
@@ -137,8 +153,10 @@ class AssemblyLayout:
     unassigned_parts: list[int]
     components: int
     nested_records: int
-    #: ``"display_lists"`` (instance records in the stream) or
-    #: ``"face_tessellations"`` (the directory of a SOLIDWORKS 2023+ assembly).
+    #: ``"display_lists"`` (instance records in the stream),
+    #: ``"face_tessellations"`` (the directory of a SOLIDWORKS 2023+ assembly) or
+    #: ``"component_tree"`` (an assembly saved without display data: the
+    #: components of the tree, none of them with tables).
     source: str = "display_lists"
     #: Nested occurrences placed through the component tree.
     nested_placed: int = 0
@@ -149,12 +167,18 @@ class AssemblyLayout:
     #: same document (repeated components of a ``DisplayLists`` assembly).
     repeated_placed: int = 0
     #: Active components (neither hidden nor suppressed) without any tables to
-    #: display: no instance of their document was saved with display data.
+    #: display: the assembly holds no display data for them.
     records_without_tables: int = 0
+    #: Active components without tables that have nothing to display either:
+    #: the component tree records them as loaded and gives them no bounding
+    #: box, or one without volume (a part of sketches or reference geometry).
+    #: They are not counted in ``records_without_tables``.
+    components_without_bodies: int = 0
 
     @property
     def placed_instances(self) -> list[PlacedInstance]:
-        return [item for item in self.instances if item.placed]
+        """Instances that are drawn where the assembly places them."""
+        return [item for item in self.instances if item.placed and item.part_indices]
 
     @property
     def unplaced_parts(self) -> list[int]:
@@ -192,6 +216,28 @@ class TreeLeaf:
     matrix: Matrix4 | None
     hidden: bool
     suppressed: bool
+    #: ``"part"`` or ``"assembly"`` by the document the occurrence refers to.
+    kind: str | None = None
+    #: The id of the model the occurrence refers to: one document in one
+    #: configuration. Occurrences with the same model are the same component.
+    model: str | None = None
+    #: The tree keeps a modification stamp for the occurrence's model:
+    #: SOLIDWORKS has had the component loaded. A component it never loaded
+    #: (a suppressed one, usually) has none.
+    loaded: bool = False
+    #: The model's bounding box in its own coordinates (mm): minimum corner,
+    #: then maximum corner. ``None`` when the tree gives the model no box.
+    bounds: tuple[float, float, float, float, float, float] | None = None
+
+    @property
+    def has_volume(self) -> bool:
+        """Whether the bounding box encloses a volume."""
+        if self.bounds is None:
+            return False
+        return all(
+            self.bounds[axis + 3] - self.bounds[axis] > _FLAT_EXTENT_MM
+            for axis in range(3)
+        )
 
 
 @dataclass(slots=True)
@@ -203,6 +249,27 @@ class ComponentTree:
     )
     leaves: list[TreeLeaf] = field(default_factory=list)
 
+    @property
+    def component_bounds(self) -> bool:
+        """Whether the tree records bounding boxes for its components.
+
+        Releases differ: some write a box for every loaded model, others for
+        the root assembly only. Only where components have boxes does a
+        missing one say anything about a component.
+        """
+        return any(leaf.bounds is not None for leaf in self.leaves)
+
+    def nothing_to_display(self, leaf: TreeLeaf) -> bool:
+        """Whether a component without display tables has no geometry at all.
+
+        True when SOLIDWORKS has had the component loaded and, in a tree
+        that records bounding boxes, gave it none or one without volume: a
+        part that holds sketches or reference geometry only. Anything else
+        is left undecided (``False``): the component may well have bodies
+        whose display data the assembly does not hold.
+        """
+        return self.component_bounds and leaf.loaded and not leaf.has_volume
+
 
 def _local_name(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
@@ -210,6 +277,24 @@ def _local_name(tag: str) -> str:
 
 def _xml_flag(value: str | None) -> bool:
     return str(value or "").strip().upper() in {"YES", "1", "TRUE"}
+
+
+def _model_bounds(
+    value: str | None,
+) -> tuple[float, float, float, float, float, float] | None:
+    """A model's ``swBoundingBox`` (two corners in metres) in millimetres."""
+    tokens = (value or "").split()
+    if len(tokens) != 6:
+        return None
+    try:
+        numbers = [float(token) * 1000.0 for token in tokens]
+    except ValueError:
+        return None
+    if not all(isfinite(number) for number in numbers):
+        return None
+    low = [min(numbers[axis], numbers[axis + 3]) for axis in range(3)]
+    high = [max(numbers[axis], numbers[axis + 3]) for axis in range(3)]
+    return (low[0], low[1], low[2], high[0], high[1], high[2])
 
 
 def parse_component_tree(data: bytes) -> ComponentTree:
@@ -222,7 +307,8 @@ def parse_component_tree(data: bytes) -> ComponentTree:
     ``swModelRef``. ``leaves`` lists the part occurrences in pre-order from the
     root model (the ``swModel`` of the header's first ``swFile``) with their
     composed placement, which is the order the ``FaceTessellations`` directory
-    follows.
+    follows. A leaf also says whether SOLIDWORKS has had its model loaded and
+    gives the model's bounding box where the tree records one.
     """
     tree = ComponentTree()
     if not data or len(data) > _MAX_COMPONENT_TREE_BYTES:
@@ -260,10 +346,16 @@ def parse_component_tree(data: bytes) -> ComponentTree:
         return any(_local_name(child.tag) == "swReference" for child in model)
 
     first_file: str | None = None
+    document_kinds: dict[str, str] = {}
     for node in root.iter():
-        if _local_name(node.tag) == "swFile":
-            first_file = node.get("id")
-            break
+        if _local_name(node.tag) != "swFile":
+            continue
+        file_id = node.get("id")
+        if first_file is None:
+            first_file = file_id
+        kind = _DOCUMENT_KINDS.get((node.get("swDocType") or "").upper())
+        if file_id is not None and kind is not None:
+            document_kinds.setdefault(file_id, kind)
     root_model = next(
         (
             model
@@ -326,6 +418,21 @@ def parse_component_tree(data: bytes) -> ComponentTree:
                         matrix=composed,
                         hidden=flags[0],
                         suppressed=flags[1],
+                        kind=(
+                            None
+                            if child is None
+                            else document_kinds.get(child.get("swFileRef") or "")
+                        ),
+                        model=None if child is None else child_id,
+                        loaded=(
+                            child is not None
+                            and child.get("swLastModifiedStamp") is not None
+                        ),
+                        bounds=(
+                            None
+                            if child is None
+                            else _model_bounds(child.get("swBoundingBox"))
+                        ),
                     )
                 )
 
@@ -687,7 +794,8 @@ def resolve_layout(
     instance is placed with the placement stored in its record; a record
     without a readable placement falls back to the component tree (the
     ``swTransform`` chain of its path). Hidden and suppressed states come from
-    the component tree, which is the only place that records them.
+    the component tree, which is the only place that records them. A part
+    without any tables to display stays in the layout too, without tables.
     """
     mesh = display.mesh
     if getattr(mesh, "instances", None):
@@ -695,15 +803,16 @@ def resolve_layout(
             path, display, document, limit_profile=limit_profile
         )
     components = _component_index(document)
-    leaves: dict[str, TreeLeaf] | None = None
+    tree: ComponentTree | None = None
+    leaves: dict[str, TreeLeaf] = {}
 
     def tree_leaf(record: InstanceRecord) -> TreeLeaf | None:
-        nonlocal leaves
+        nonlocal tree
         if not record.chain:
             return None
-        if leaves is None:
-            leaves = {}
-            for leaf in component_tree(path, limit_profile=limit_profile).leaves:
+        if tree is None:
+            tree = component_tree(path, limit_profile=limit_profile)
+            for leaf in tree.leaves:
                 leaves.setdefault(leaf.label, leaf)
         return leaves.get("/".join(f"{name}-{number}" for name, number in record.chain))
 
@@ -713,6 +822,7 @@ def resolve_layout(
     nested_placed = 0
     repeated_placed = 0
     records_without_tables = 0
+    components_without_bodies = 0
     name: str | None = None
     for stream_index, stream in enumerate(mesh.streams):
         data = sldkit.extract_file(
@@ -757,20 +867,37 @@ def resolve_layout(
             else:
                 hidden = _flag(getattr(component, "is_hidden", None))
                 suppressed = _flag(getattr(component, "is_suppressed", None))
+            matrix = record.matrix
+            if matrix is None and leaf is not None:
+                matrix = leaf.matrix
+            if matrix is None and component is not None:
+                matrix = transform_from_tokens(
+                    getattr(getattr(component, "raw_transform", None), "value", None)
+                )
             if not part_indices:
-                # A sub-assembly, a marker of the feature tree, or a component
-                # none of whose instances was saved with display data. A hidden
-                # or suppressed one keeps its record; an active one is counted.
+                # A sub-assembly, a marker of the feature tree, or a part none
+                # of whose instances has tables. The part stays in the layout,
+                # without tables; an active one is counted, apart from the
+                # ones the component tree shows to have nothing to display.
                 if record.kind == "part":
-                    if hidden or suppressed:
-                        instances.append(
-                            PlacedInstance(
-                                record=record,
-                                component=component,
-                                hidden=hidden,
-                                suppressed=suppressed,
-                            )
+                    instances.append(
+                        PlacedInstance(
+                            record=record,
+                            matrix=IDENTITY if matrix is None else matrix,
+                            component=component,
+                            placed=matrix is not None,
+                            hidden=hidden,
+                            suppressed=suppressed,
                         )
+                    )
+                    if hidden or suppressed:
+                        pass
+                    elif (
+                        leaf is not None
+                        and tree is not None
+                        and tree.nothing_to_display(leaf)
+                    ):
+                        components_without_bodies += 1
                     else:
                         records_without_tables += 1
                 continue
@@ -782,13 +909,6 @@ def resolve_layout(
                 suppressed=suppressed,
                 shared=shared,
             )
-            matrix = record.matrix
-            if matrix is None and leaf is not None:
-                matrix = leaf.matrix
-            if matrix is None and component is not None:
-                matrix = transform_from_tokens(
-                    getattr(getattr(component, "raw_transform", None), "value", None)
-                )
             if matrix is not None:
                 instance.matrix = matrix
                 instance.placed = True
@@ -808,6 +928,7 @@ def resolve_layout(
         nested_placed=nested_placed,
         repeated_placed=repeated_placed,
         records_without_tables=records_without_tables,
+        components_without_bodies=components_without_bodies,
     )
 
 
@@ -852,10 +973,22 @@ def resolve_face_tessellation_layout(
             tree = component_tree(path, limit_profile=limit_profile)
         return tree
 
+    leaves_by_label: dict[str, TreeLeaf] | None = None
+
+    def tree_leaf(label: str) -> TreeLeaf | None:
+        nonlocal leaves_by_label
+        if leaves_by_label is None:
+            leaves_by_label = {}
+            for leaf in loaded_tree().leaves:
+                leaves_by_label.setdefault(leaf.label, leaf)
+        return leaves_by_label.get(label)
+
     instances: list[PlacedInstance] = []
     unmatched: list[tuple[int, PlacedInstance]] = []
     nested_records = 0
     nested_placed = 0
+    records_without_tables = 0
+    components_without_bodies = 0
     name: str | None = None
     for index, occurrence in enumerate(occurrences):
         occurrence_path = str(occurrence.path)
@@ -863,10 +996,22 @@ def resolve_face_tessellation_layout(
         if name is None and "@" in segments[0]:
             name = segments[0].rsplit("@", 1)[1]
         source = getattr(occurrence, "tables_from", None)
-        if source is None:
-            continue
-        part_indices = parts_by_owner.get(int(source), [])
+        part_indices = [] if source is None else parts_by_owner.get(int(source), [])
         if not part_indices:
+            # The directory also lists entries that are not components
+            # (folders, patterns), so an occurrence without tables stays in
+            # the layout only when the component tree knows it: without
+            # tables, where the tree places it.
+            label = "/".join(segment.rsplit("@", 1)[0] for segment in segments)
+            known = tree_leaf(label)
+            if known is None:
+                continue
+            instances.append(_tree_instance(known, index, path=occurrence_path))
+            if not (known.hidden or known.suppressed):
+                if loaded_tree().nothing_to_display(known):
+                    components_without_bodies += 1
+                else:
+                    records_without_tables += 1
             continue
         nested = len(segments) > 1
         leaf = _occurrence(segments[-1]) or (
@@ -886,6 +1031,9 @@ def resolve_face_tessellation_layout(
                 if nested
                 else None
             ),
+            # Occurrences that display the tables of the same owner are the
+            # same component.
+            definition=(f"tables:{int(source)}", None),
         )
         instance = PlacedInstance(record=record, part_indices=list(part_indices))
         top = _occurrence(segments[0])
@@ -959,6 +1107,69 @@ def resolve_face_tessellation_layout(
         source="face_tessellations",
         nested_placed=nested_placed,
         order_placed=order_placed,
+        records_without_tables=records_without_tables,
+        components_without_bodies=components_without_bodies,
+    )
+
+
+def _tree_instance(
+    leaf: TreeLeaf, index: int, *, path: str | None = None
+) -> PlacedInstance:
+    """A component the component tree knows and no display table belongs to."""
+    nested = leaf.depth > 0
+    return PlacedInstance(
+        record=InstanceRecord(
+            stream_index=0,
+            offset=index,
+            path=leaf.label if path is None else path,
+            name=leaf.name,
+            number=leaf.number,
+            nested=nested,
+            label=leaf.label if nested else None,
+            definition=None if leaf.model is None else (f"model:{leaf.model}", None),
+            kind=leaf.kind,
+            source_path=_COMPONENT_TREE_PATH,
+        ),
+        matrix=IDENTITY if leaf.matrix is None else leaf.matrix,
+        placed=leaf.matrix is not None,
+        hidden=leaf.hidden,
+        suppressed=leaf.suppressed,
+    )
+
+
+def resolve_tree_layout(
+    path: Any, document: Any | None, *, limit_profile: str
+) -> AssemblyLayout | None:
+    """The components of an assembly whose file holds no display data.
+
+    Such a file has the component tree and not a single table. Every
+    occurrence of the tree becomes an instance without tables at the
+    placement the tree gives it, so the package still says what the assembly
+    consists of. ``None`` when the file has no component tree either.
+    """
+    tree = component_tree(path, limit_profile=limit_profile)
+    if not tree.leaves:
+        return None
+    instances: list[PlacedInstance] = []
+    records_without_tables = 0
+    components_without_bodies = 0
+    for index, leaf in enumerate(tree.leaves):
+        instances.append(_tree_instance(leaf, index))
+        if leaf.hidden or leaf.suppressed:
+            continue
+        if tree.nothing_to_display(leaf):
+            components_without_bodies += 1
+        else:
+            records_without_tables += 1
+    return AssemblyLayout(
+        assembly_name=None,
+        instances=instances,
+        unassigned_parts=[],
+        components=len(_component_index(document)),
+        nested_records=0,
+        source="component_tree",
+        records_without_tables=records_without_tables,
+        components_without_bodies=components_without_bodies,
     )
 
 
@@ -990,5 +1201,6 @@ __all__ = [
     "parse_component_tree",
     "resolve_face_tessellation_layout",
     "resolve_layout",
+    "resolve_tree_layout",
     "transform_from_tokens",
 ]

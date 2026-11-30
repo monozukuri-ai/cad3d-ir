@@ -60,6 +60,10 @@ cad3d-ir-parasolid part.x_t converted --step part.step
 - One `Body` per converted body, named from `SDL/TYSA_NAME` when present,
   with a `brep` representation when `include_brep` is set (one OCCT BREP
   resource per body).
+- Assemblies and instances are named from the same attribute when the file
+  carries one on them: an assembly product is `assembly <n>` otherwise, and an
+  occurrence without a name of its own is called after the body or assembly it
+  places.
 - One package `Visualization` (GLB, millimetres, Z up): one glTF node per
   placement, one mesh per body shared between its placements, one material
   per colour (body colour, face colours by `TopExp::MapShapes` index).
@@ -92,7 +96,8 @@ cad3d-ir-parasolid part.x_t converted --step part.step
 `statistics` carries the schema key and profile (`schema_coverage` is
 `family_inferred` when another Parasolid build of a reviewed schema was
 read), the writing application and Parasolid version, body counts by outcome,
-dropped faces, assembly and instance counts, the attribute identifiers seen,
+dropped faces, assembly and instance counts, how many bodies, assemblies and
+instances the file names, the attribute identifiers seen,
 triangle counts and the parse and conversion times, so a caller can show what
 was and was not read.
 

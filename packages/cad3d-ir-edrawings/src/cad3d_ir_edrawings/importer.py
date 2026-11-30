@@ -8,7 +8,10 @@ estimated matrix, name and colour, the saved configuration that is shown, and
 the preview image. The adapter turns one bundle into one package: the bodies
 placed together (same component name, path and matrix) form a product, a
 product's placements become occurrences, and one GLB in millimetres shares the
-vertex data between the placements of the same product.
+vertex data between the placements of the same product. The component path of
+a placement names the sub-assemblies above it; each becomes an assembly
+product that groups what is under it (the placements keep their matrices in
+the root's coordinates).
 
 Placements are estimates (``EDRAWINGS_PLACEMENT_ESTIMATED``): they follow the
 stored segment tree, modelling matrices, includes and repeat instances, which
@@ -57,6 +60,7 @@ from cad3d_ir.mesh import GLB_ENCODING, GLB_MEDIA_TYPE
 from cad3d_ir_edrawings.display import (
     ColorRGBA,
     DisplayGlb,
+    GlbGroup,
     GlbPlacement,
     build_display_glb,
     color_key,
@@ -73,7 +77,7 @@ from cad3d_ir_edrawings.errors import (
 from cad3d_ir_edrawings.preview import PreviewImage, preview_image
 
 ADAPTER_NAME = "cad3d-ir-edrawings"
-ADAPTER_VERSION = "0.3.1"
+ADAPTER_VERSION = "0.3.2"
 DEFAULT_SCALE_MM_PER_UNIT = 1000.0
 """SOLIDWORKS writers store metres and omit ``model_units``."""
 
@@ -99,6 +103,8 @@ SERVICE_LIMIT_OVERRIDES: dict[str, int] = {
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _INSTANCE_RE = re.compile(r"^(?P<stem>.+?)-(?P<number>[0-9]+)$")
+# SOLIDWORKS names an instance ``<name>-<n>@<owning assembly>``.
+_OWNED_INSTANCE_RE = re.compile(r"^(?P<label>.+-[0-9]+)@.+$")
 _GENERIC_NAME_RE = re.compile(r"^(?:body|instance|shell|solid)[ _-]?[0-9]*$", re.I)
 _NONE_VALUES = frozenset({"", "<none>"})
 _SELECTION_ERRORS = frozenset(
@@ -473,6 +479,94 @@ def _placements(summary: Any, buffers: Any) -> list[_Placement]:
     return list(table.values())
 
 
+@dataclass(slots=True, eq=False)
+class _Component:
+    """A sub-assembly: one prefix of the component paths (index 0 is the root).
+
+    ``entries`` are its children in the order the display bundle first names
+    them: sub-assemblies and the placements that sit directly under it.
+    """
+
+    index: int
+    name: str
+    parent: _Component | None
+    entries: list[_Component | _Placement] = field(default_factory=list)
+    visible: bool = False
+
+    @property
+    def depth(self) -> int:
+        depth = 0
+        parent = self.parent
+        while parent is not None:
+            depth += 1
+            parent = parent.parent
+        return depth
+
+
+def instance_label(name: str) -> str:
+    """An instance name without the owner SOLIDWORKS appends (``Bolt-3@Sub-1``)."""
+    match = _OWNED_INSTANCE_RE.match(name)
+    return match.group("label") if match is not None else name
+
+
+def _owner_segments(placement: _Placement) -> tuple[str, ...]:
+    """The sub-assemblies above a placement, outermost first.
+
+    The component path ends with the placement's own name; without a path the
+    placement sits directly under the root.
+    """
+    segments = tuple(segment for segment in placement.path.split("/") if segment)
+    if segments and segments[-1] == placement.name:
+        return segments[:-1]
+    return segments
+
+
+def _component_tree(
+    placements: Sequence[_Placement],
+) -> tuple[list[_Component], dict[int, _Component]]:
+    """Arrange the placements under the sub-assemblies their paths name.
+
+    Returns the components (the root first, every parent before its children)
+    and the component each placement sits under, by placement index. A
+    component that has bodies of its own next to sub-components (its path is
+    both a placement and the prefix of others) holds them as one of its
+    entries.
+    """
+    owners = {placement.index: _owner_segments(placement) for placement in placements}
+    prefixes: set[tuple[str, ...]] = set()
+    for segments in owners.values():
+        for length in range(1, len(segments) + 1):
+            prefixes.add(segments[:length])
+    root = _Component(index=0, name="", parent=None)
+    components = [root]
+    by_key: dict[tuple[str, ...], _Component] = {(): root}
+    holder: dict[int, _Component] = {}
+    for placement in placements:
+        key = owners[placement.index]
+        own = (*key, placement.name)
+        if placement.name and own in prefixes:
+            key = own
+        component = root
+        for length in range(1, len(key) + 1):
+            child = by_key.get(key[:length])
+            if child is None:
+                child = _Component(
+                    index=len(components), name=key[length - 1], parent=component
+                )
+                components.append(child)
+                by_key[key[:length]] = child
+                component.entries.append(child)
+            component = child
+        component.entries.append(placement)
+        holder[placement.index] = component
+        if placement.visible:
+            above: _Component | None = component
+            while above is not None and not above.visible:
+                above.visible = True
+                above = above.parent
+    return components, holder
+
+
 def _groups(placements: Sequence[_Placement]) -> list[_Group]:
     table: dict[tuple[int, ...], _Group] = {}
     for placement in placements:
@@ -747,9 +841,15 @@ def _map_source(
 
     placements: list[_Placement] = []
     groups: list[_Group] = []
+    components: list[_Component] = []
+    holder: dict[int, _Component] = {}
     if summary is not None and summary.instance_count > 0:
         placements = _placements(summary, source.display.instance_buffers())
         groups = _groups(placements)
+        components, holder = _component_tree(placements)
+
+    def assembly_occurrence_id(component: _Component) -> str:
+        return f"occurrence-assembly-{component.index}-{key}"
 
     # Products, bodies and occurrences.
     product_definitions: list[ProductDefinition] = []
@@ -777,7 +877,7 @@ def _map_source(
         number = group.index + 1
         product_id = f"product-{number}-{key}"
         configuration_id = f"configuration-{number}-{key}"
-        names = [placement.name for placement in group.placements]
+        names = [instance_label(placement.name) for placement in group.placements]
         fallback = (
             stem
             if len(groups) == 1
@@ -838,7 +938,7 @@ def _map_source(
         for placement in group.placements:
             occurrence_id = f"occurrence-{placement.index + 1}-{key}"
             matrix = instance_matrix(placement.values, scale)
-            occurrence_name = placement.name or label
+            occurrence_name = instance_label(placement.name) or label
             occurrences.append(
                 Occurrence(
                     id=occurrence_id,
@@ -858,6 +958,7 @@ def _map_source(
             if not placement.visible:
                 hidden_placements += 1
                 continue
+            owner = holder[placement.index]
             glb_placements.append(
                 GlbPlacement(
                     name=occurrence_name,
@@ -868,6 +969,81 @@ def _map_source(
                     colors=tuple(placement.color_of(body) for body in placement.bodies),
                     body_ids=tuple(
                         body_ids[(group.index, body)] for body in placement.bodies
+                    ),
+                    parent=None if owner.index == 0 else assembly_occurrence_id(owner),
+                )
+            )
+
+    # Sub-assemblies: one product per prefix of the component paths. The
+    # placements keep their matrices in the root's coordinates (the display
+    # bundle has no matrix per sub-assembly), so a sub-assembly occurrence is
+    # placed with the identity and only groups what is under it.
+    glb_groups: list[GlbGroup] = []
+    occurrence_of_placement = {
+        placement.index: f"occurrence-{placement.index + 1}-{key}"
+        for placement in placements
+    }
+
+    def entry_ids(component: _Component) -> list[str]:
+        return [
+            assembly_occurrence_id(entry)
+            if isinstance(entry, _Component)
+            else occurrence_of_placement[entry.index]
+            for entry in component.entries
+        ]
+
+    for component in components[1:]:
+        product_id = f"product-assembly-{component.index}-{key}"
+        configuration_id = f"configuration-assembly-{component.index}-{key}"
+        occurrence_id = assembly_occurrence_id(component)
+        occurrence_name = instance_label(component.name)
+        match = _INSTANCE_RE.match(occurrence_name)
+        product_definitions.append(
+            ProductDefinition(
+                id=product_id,
+                name=match.group("stem") if match is not None else occurrence_name,
+                kind="assembly",
+                source_document_id=source_id,
+                default_configuration_id=configuration_id,
+                source=source_ref,
+            )
+        )
+        configurations.append(
+            Configuration(
+                id=configuration_id,
+                name="Default",
+                product_id=product_id,
+                occurrence_ids=entry_ids(component),
+                source=source_ref,
+            )
+        )
+        occurrences.append(
+            Occurrence(
+                id=occurrence_id,
+                name=occurrence_name,
+                product_id=product_id,
+                configuration_id=configuration_id,
+                transform=Transform(),
+                visible=component.visible,
+                suppressed=False,
+                source=SourceRef(
+                    document_id=source_id,
+                    source_kind="edrawings-kit-component",
+                    source_path=component.name,
+                ),
+            )
+        )
+        if component.visible:
+            assert component.parent is not None
+            glb_groups.append(
+                GlbGroup(
+                    name=occurrence_name,
+                    node_id=occurrence_id,
+                    product_id=product_id,
+                    parent=(
+                        None
+                        if component.parent.index == 0
+                        else assembly_occurrence_id(component.parent)
                     ),
                 )
             )
@@ -899,7 +1075,13 @@ def _map_source(
             id=root_configuration_id,
             name=root_configuration_name,
             product_id=root_product_id,
-            occurrence_ids=[occurrence.id for occurrence in occurrences],
+            # Without sub-assemblies every placement is a direct child, in the
+            # order of the products; with them, the root lists its own entries.
+            occurrence_ids=(
+                entry_ids(components[0])
+                if len(components) > 1
+                else [occurrence.id for occurrence in occurrences]
+            ),
             source=source_ref,
         ),
     )
@@ -929,12 +1111,28 @@ def _map_source(
             "placement_status": (None if summary is None else summary.placement_status),
         },
     }
+    if len(components) > 1:
+        # Write the nodes in the order of the component tree (every entry of a
+        # sub-assembly before the next entry of its parent), so the GLB lists
+        # the children of a sub-assembly the way its configuration does.
+        position: dict[str, int] = {}
+        walk = [iter(components[0].entries)]
+        while walk:
+            entry = next(walk[-1], None)
+            if entry is None:
+                walk.pop()
+            elif isinstance(entry, _Component):
+                walk.append(iter(entry.entries))
+            else:
+                position[occurrence_of_placement[entry.index]] = len(position)
+        glb_placements.sort(key=lambda item: position[item.node_id])
     if source.has_geometry and glb_placements and options.include_visualization_mesh:
         display_glb = build_display_glb(
             source.display,
             name=stem,
             scale=scale,
             placements=glb_placements,
+            groups=glb_groups,
             include_edges=options.mesh_include_edges,
             generator=f"{ADAPTER_NAME} {ADAPTER_VERSION}",
             root_extras={
@@ -1384,7 +1582,12 @@ def _map_source(
         "display_state": display_state,
         "products": len(product_definitions),
         "parts": len(groups),
+        "assemblies": max(len(components) - 1, 0),
+        "component_depth": max(
+            (component.depth for component in components), default=0
+        ),
         "occurrences": len(occurrences),
+        "placements": len(placements),
         "hidden_occurrences": hidden_placements,
         "package_bodies": len(bodies),
         "appearances": len(appearances),

@@ -87,10 +87,22 @@ def test_reference_assembly_groups_shells_into_parts_with_placements(
     root, *parts = package.product_definitions
     assert root.kind == "assembly" and root.name == "reference-assembly"
     by_name = {part.name: part for part in parts}
-    assert set(by_name) == {"Base Plate", "Pin"}
+    assert set(by_name) == {"Base Plate", "Pin", "Pin Pair"}
+    assert by_name["Pin Pair"].kind == "assembly"
     occurrences = [o for o in package.occurrences if o.product_id == by_name["Pin"].id]
     assert sorted(o.transform.matrix[0][3] for o in occurrences) == [10.0, 30.0]
-    assert len(package.occurrences) == 3
+    assert len(package.occurrences) == 4
+    # The pins sit under the sub-assembly the component paths name. Children
+    # come in the order the display bundle first names them.
+    by_id = {o.id: o for o in package.occurrences}
+    configurations = {c.product_id: c for c in package.configurations}
+    assert [by_id[i].name for i in configurations[root.id].occurrence_ids] == [
+        "Pin Pair",
+        "Base Plate",
+    ]
+    pair = configurations[by_name["Pin Pair"].id]
+    assert [by_id[i].name for i in pair.occurrence_ids] == ["Pin", "Pin"]
+    assert pair.body_ids == []
     # Six plate shells and three pin shells share two products.
     pin_configuration = next(
         c for c in package.configurations if c.product_id == by_name["Pin"].id
@@ -104,12 +116,20 @@ def test_reference_assembly_groups_shells_into_parts_with_placements(
     assert visualization.bounds.max == pytest.approx((40.0, 20.0, 12.0), abs=1e-6)
     assert visualization.statistics["triangles"] == 516
     assert visualization.statistics["mesh_triangles"] == 264
-    assert visualization.statistics["nodes"] == 4
+    assert visualization.statistics["nodes"] == 5
     assert visualization.statistics["meshes"] == 2
     nodes = [n["name"] for n in document["nodes"][1:]]
-    assert sorted(nodes) == ["Base Plate", "Pin", "Pin"]
+    assert sorted(nodes) == ["Base Plate", "Pin", "Pin", "Pin Pair"]
     pins = [n for n in document["nodes"][1:] if n["name"] == "Pin"]
     assert pins[0]["mesh"] == pins[1]["mesh"]
+    # The GLB nests the pins under a node without a mesh for the sub-assembly.
+    group = next(n for n in document["nodes"] if n["name"] == "Pin Pair")
+    assert "mesh" not in group and "matrix" not in group
+    assert [document["nodes"][i]["name"] for i in group["children"]] == ["Pin", "Pin"]
+    assert group["extras"]["id"] in by_id
+    assert result.statistics["assemblies"] == 1
+    assert result.statistics["component_depth"] == 1
+    assert result.statistics["placements"] == 3
     assert result.statistics["configurations"] == 1
     assert len(package.appearances) == 2
     codes = {item.code for item in result.diagnostics}
