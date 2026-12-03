@@ -163,6 +163,50 @@ IR through [inventor-kit](https://github.com/monozukuri-ai/inventor-kit):
 The test parts under `packages/cad3d-ir-inventor/tests/data` were authored
 with inventor-kit's part writer; no file produced by Inventor is committed.
 
+## Fusion designs through buildf3d and cq-acis
+
+`packages/cad3d-ir-fusion` maps one Autodesk Fusion design (`.f3d`) or design
+package (`.f3z`) to the IR through
+[buildf3d](https://github.com/monozukuri-ai/buildf3d) and cq-acis:
+
+- buildf3d's assembly gives every placed component in the frame of the root
+  design: the placement comes from a path pose record, then from the selected
+  row of an operation table, then from the parent placement and the stored
+  occurrence placement. The linked designs of an F3Z continue in place.
+- Each placed component is one `ProductDefinition` (`part`, `assembly`, or
+  `hybrid` when it holds bodies and occurrences). Occurrences carry the
+  placement relative to their parent, in millimetres. Instances of one
+  component share a `Configuration` when their children sit at the same
+  places; where a path pose places the children of two instances differently,
+  each gets its own configuration, so expanding the product graph gives the
+  placements the design shows.
+- A hidden occurrence stays in the package with `visible: false` and an empty
+  configuration; it and hidden bodies are left out of the visualization
+  (`FUSION_HIDDEN`).
+- Geometry is the ASM body each current body names, converted by cq-acis to
+  one OCCT solid in the frame of its component. The design stores
+  centimetres; shapes and placements are in millimetres (`FUSION_UNIT_CM`).
+  Each converted body is one `Body`, one shared glTF mesh and one node per
+  placement, built with `cad3d_ir_step.shapes.build_glb`. `include_brep`
+  writes one OCCT BREP resource per body.
+- Bodies that do not convert stay out of the package and are counted by
+  outcome: geometry the converter does not build (`FUSION_BODY_UNSUPPORTED`),
+  faces that do not close a volume (`FUSION_BODY_SHEET`), failures
+  (`FUSION_BODY_FAILED`) and bodies without a readable ASM body
+  (`FUSION_BODY_MISSING`).
+- Records in a layout buildf3d does not read are skipped and reported
+  (`FUSION_DESIGN_PARTIAL`), as are components of linked designs the file
+  does not hold (`FUSION_LINK_UNRESOLVED`). Appearances are not read
+  (`FUSION_APPEARANCE_NOT_READ`).
+- The preview image the design stores is written as a `preview-image`
+  resource whether or not a body converts, so a caller can fall back to it.
+- `export_step` writes the placed solids as a flat STEP assembly, using the
+  STEP adapter's writer.
+
+The test designs under `packages/cad3d-ir-fusion/tests/data` were assembled
+from the documented layouts with buildf3d's fixture builders and hold ASM
+bodies authored with cq-acis; no file produced by Fusion is committed.
+
 ## First abstraction fixture
 
 The repository-owned AP242 fixture contains a root assembly, a base plate, and

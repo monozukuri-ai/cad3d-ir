@@ -1,0 +1,1612 @@
+"""Autodesk Fusion design (F3D / F3Z) importer for cad3d-ir.
+
+buildf3d reads the archive, the component tree and the placement of every
+occurrence, with the linked documents of an F3Z expanded in place. cq-acis
+converts the ASM bodies the shown components hold into exact OCCT shapes. The
+adapter writes one glTF binary with the same conventions as the STEP adapter:
+one node per shown occurrence and one node per body.
+
+A Fusion design stores lengths in centimetres; the package is in millimetres.
+Hidden occurrences and hidden bodies are left out of the visualization, and
+appearances (colours) are not read.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import math
+import re
+import struct
+import time
+from collections import Counter
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
+from typing import Any
+
+from cad3d_ir import validate_package
+from cad3d_ir.constants import CURRENT_IR_VERSION
+from cad3d_ir.diagnostics import ImportDiagnostic, ImportResult
+from cad3d_ir.importers import ImportOptions
+from cad3d_ir.io.resources import ResourceWriter
+from cad3d_ir.mesh import GLB_ENCODING, GLB_MEDIA_TYPE
+from cad3d_ir.model import (
+    BBox3,
+    Body,
+    CadPackage,
+    Configuration,
+    CoordinateSystem,
+    GeometryRepresentation,
+    Occurrence,
+    ProductDefinition,
+    RepresentationDerivation,
+    RootSelection,
+    SourceDocument,
+    SourceRef,
+    Transform,
+    UnitSystem,
+    Visualization,
+)
+from cad3d_ir_step.shapes import (
+    IDENTITY,
+    Bounds,
+    GlbNode,
+    Matrix4,
+    brep_bytes,
+    build_glb,
+    diagonal,
+    matmul,
+    merge_bounds,
+    transform_bounds,
+)
+
+from cad3d_ir_fusion.errors import (
+    FusionImportError,
+    FusionReadError,
+    UnsupportedIRVersionError,
+)
+
+ADAPTER_NAME = "cad3d-ir-fusion"
+ADAPTER_VERSION = "0.1.0"
+SOURCE_FORMATS = ("f3d", "f3z")
+BREP_MEDIA_TYPE = "application/vnd.opencascade.brep"
+BREP_ENCODING = "occt-brep-ascii-v1"
+# F3D and F3Z are ZIP archives.
+SIGNATURE = b"PK\x03\x04"
+SOURCE_UNIT = "cm"
+TARGET_UNIT = "mm"
+SOURCE_TO_TARGET = 10.0
+
+_SLUG_RE = re.compile(r"[^a-z0-9]+")
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_SHEET_CODES = frozenset({"geometry.shell_open", "geometry.sewing_no_shell"})
+_MAX_PREVIEW_PIXELS = 50_000_000
+# Names Fusion gives a design that was never saved; the file name says more.
+_PLACEHOLDER_NAMES = frozenset({"", "(unsaved)"})
+
+BodyKey = tuple[str, int]
+
+
+def _version(distribution: str) -> str:
+    try:
+        return version(distribution)
+    except PackageNotFoundError:  # pragma: no cover - editable checkouts
+        return "unknown"
+
+
+def buildf3d_version() -> str:
+    return _version("buildf3d")
+
+
+def cq_acis_version() -> str:
+    return _version("cq-acis")
+
+
+def _kit() -> Any:
+    try:
+        import buildf3d
+    except ImportError as exc:
+        raise FusionImportError(
+            "cad3d-ir-fusion needs buildf3d, which requires Python 3.11 or later"
+        ) from exc
+    return buildf3d
+
+
+def slug(value: str) -> str:
+    text = _SLUG_RE.sub("-", value.casefold()).strip("-")
+    return text[:48] or "model"
+
+
+def hash_file(path: Path) -> tuple[str, int]:
+    digest = hashlib.sha256()
+    length = 0
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+            length += len(chunk)
+    return digest.hexdigest(), length
+
+
+def _iter_bytes(payload: bytes, chunk_size: int = 1024 * 1024) -> Iterator[bytes]:
+    for start in range(0, len(payload), chunk_size):
+        yield payload[start : start + chunk_size]
+
+
+def is_zip_archive(head: bytes) -> bool:
+    """Whether ``head`` starts a ZIP archive (every F3D and F3Z)."""
+    return head.startswith(SIGNATURE)
+
+
+def _short(reason: Any) -> str:
+    text = " ".join(str(reason).split())
+    return text if len(text) <= 160 else text[:157] + "..."
+
+
+@dataclass(frozen=True, slots=True)
+class Failure:
+    """A reader failure reduced to a code and its message."""
+
+    code: str
+    message: str
+
+    @property
+    def limit(self) -> bool:
+        return self.code.startswith("limit.")
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"code": self.code, "message": self.message}
+
+
+def _failure(exc: BaseException, default: str) -> Failure:
+    code = getattr(exc, "code", None)
+    message = getattr(exc, "message", None) or str(exc)
+    return Failure(str(code) if code else default, _short(message))
+
+
+@dataclass(frozen=True, slots=True)
+class PreviewImage:
+    """The preview image the design stores, as a complete image file."""
+
+    media_type: str
+    suffix: str
+    data: bytes
+    width: int | None
+    height: int | None
+
+
+@dataclass(slots=True)
+class BodyRecord:
+    """One shown body with its converted shape and outcome.
+
+    ``status`` is ``converted`` (a valid solid), ``sheet`` (faces that do not
+    close a volume), ``unsupported`` (geometry the converter does not build),
+    ``failed`` or ``missing`` (the design names no readable ASM body for it).
+    The shape is in the frame of its component, in millimetres.
+    """
+
+    index: int
+    document_id: str
+    body_id: int
+    name: str | None
+    blob_member: str | None
+    blob_key: int | None
+    shape: Any | None = None
+    status: str = "missing"
+    code: str | None = None
+    reason: str | None = None
+    face_count: int = 0
+    volume_mm3: float | None = None
+    area_mm2: float | None = None
+    bounds: Bounds | None = None
+    approximations: tuple[dict[str, Any], ...] = ()
+
+    @property
+    def key(self) -> str:
+        return f"body-{self.index}"
+
+    @property
+    def label(self) -> str:
+        return (self.name or "").strip() or f"Body_{self.index + 1}"
+
+    @property
+    def exact(self) -> bool:
+        """No stored B-spline fit stands in for the body's geometry."""
+        return not self.approximations
+
+    @property
+    def reason_key(self) -> str | None:
+        return self.code
+
+
+@dataclass(slots=True)
+class FusionSource:
+    """One Fusion archive as buildf3d reads it and cq-acis converts its bodies."""
+
+    path: Path
+    digest: str
+    byte_length: int
+    archive: Any | None
+    assembly: Any | None
+    read_error: Failure | None
+    bodies: dict[BodyKey, BodyRecord]
+    kernel_missing: bool
+    thumbnail: PreviewImage | None
+    read_seconds: float
+    convert_seconds: float
+
+    @property
+    def kind(self) -> str | None:
+        """``f3d`` (one design) or ``f3z`` (a design with its linked designs)."""
+        return None if self.archive is None else str(self.archive.kind)
+
+    @property
+    def status(self) -> str | None:
+        """buildf3d's status of the assembly: ``complete``, ``partial``, ..."""
+        return None if self.assembly is None else str(self.assembly.status)
+
+    @property
+    def issues(self) -> list[tuple[str, str, str]]:
+        """Severity, code and message of what buildf3d reports for the design."""
+        if self.assembly is None:
+            return []
+        used = {item.document_id for item in self.assembly.instances}
+        found = [
+            (str(item.severity), str(item.code), _short(item.message))
+            for item in self.assembly.issues
+        ]
+        for document in self.assembly.documents:
+            if document.id in used:
+                found.extend(
+                    (str(item.severity), str(item.code), _short(item.message))
+                    for item in document.design.issues
+                )
+        return found
+
+
+def _thumbnail(kit: Any, archive: Any) -> PreviewImage | None:
+    try:
+        data = archive.get_preview(strict=False)
+    except (kit.FusionError, KeyError, OSError):
+        return None
+    if not data or len(data) < 24 or not data.startswith(_PNG_SIGNATURE):
+        return None
+    width, height = struct.unpack_from(">II", data, 16)
+    if not width or not height or width * height > _MAX_PREVIEW_PIXELS:
+        return None
+    return PreviewImage("image/png", "png", bytes(data), int(width), int(height))
+
+
+def _convert_body(record: BodyRecord, model: Any, entity: Any) -> None:
+    from cq_acis import BodyEntity, CadQueryConversionError, CadQueryConverter
+
+    try:
+        if not isinstance(entity, BodyEntity):
+            raise CadQueryConversionError(
+                "the ASM body has not been decoded", code="geometry.body_unsupported"
+            )
+        # One converter per body keeps a failed attempt from leaking OCCT
+        # caches into another body's result.
+        converter = CadQueryConverter(model, backend="occt")
+        shape = converter.convert_body(entity)
+        volume = float(shape.Volume())
+        if (
+            not shape.isValid()
+            or not shape.Solids()
+            or not math.isfinite(volume)
+            or volume <= 0.0
+        ):
+            raise CadQueryConversionError(
+                "invalid or non-positive solid", code="geometry.body_invalid"
+            )
+        box = shape.BoundingBox()
+        record.shape = shape.wrapped
+        record.status = "converted"
+        record.code = None
+        record.reason = None
+        record.face_count = len(shape.Faces())
+        record.volume_mm3 = volume
+        record.area_mm2 = float(shape.Area())
+        record.bounds = (
+            (float(box.xmin), float(box.ymin), float(box.zmin)),
+            (float(box.xmax), float(box.ymax), float(box.zmax)),
+        )
+        record.approximations = tuple(
+            dict(item) for item in getattr(converter, "approximations", ())
+        )
+    except ImportError:
+        raise
+    except CadQueryConversionError as exc:
+        code = str(getattr(exc, "code", "") or "geometry.conversion_failed")
+        if code in _SHEET_CODES:
+            record.status = "sheet"
+        elif code.endswith("unsupported"):
+            record.status = "unsupported"
+        else:
+            record.status = "failed"
+        record.code = code
+        record.reason = _short(exc)
+    except Exception as exc:  # noqa: BLE001 - an OCCT failure is reported per body
+        record.status = "failed"
+        record.code = "geometry.conversion_failed"
+        record.reason = _short(f"{type(exc).__name__}: {exc}")
+
+
+def _shown_bodies(assembly: Any) -> dict[BodyKey, BodyRecord]:
+    """The bodies of shown occurrences, in the order the assembly first uses them."""
+    infos = {
+        (document.id, body.id): body
+        for document in assembly.documents
+        for body in document.design.bodies
+    }
+    records: dict[BodyKey, BodyRecord] = {}
+    for use in assembly.body_uses:
+        key = (use.document_id, use.body_id)
+        if not use.visible or key in records:
+            continue
+        info = infos.get(key)
+        mapped = (
+            info is not None
+            and info.blob_member is not None
+            and info.blob_key is not None
+        )
+        records[key] = BodyRecord(
+            index=len(records),
+            document_id=key[0],
+            body_id=key[1],
+            name=None if info is None else info.name,
+            blob_member=None if info is None else info.blob_member,
+            blob_key=None if info is None else info.blob_key,
+            code="fusion.not_converted" if mapped else "fusion.body_unmapped",
+            reason=(
+                "the body was not converted"
+                if mapped
+                else "the design names no ASM body for it"
+            ),
+        )
+    return records
+
+
+def _convert(archive: Any, assembly: Any) -> dict[BodyKey, BodyRecord]:
+    """Convert every shown body once. Raises ``ImportError`` without a kernel."""
+    from cq_acis import BodyEntity, RawEntity, parse_sab_model
+
+    records = _shown_bodies(assembly)
+    by_blob: dict[tuple[str, str], list[BodyRecord]] = {}
+    for record in records.values():
+        if record.blob_member is not None and record.blob_key is not None:
+            by_blob.setdefault((record.document_id, record.blob_member), []).append(
+                record
+            )
+    package = str(archive.kind) == "f3z"
+    owners: dict[str, Any] = {}
+    for (document_id, member), wanted in by_blob.items():
+        try:
+            owner = owners.get(document_id)
+            if owner is None:
+                owner = (
+                    archive.open_document(document_id, strict=False)
+                    if package
+                    else archive
+                )
+                owners[document_id] = owner
+            model = parse_sab_model(owner.read_member(member), source_id=member)
+        except ImportError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the blob fails for all its bodies
+            for record in wanted:
+                record.status = "failed"
+                record.code = "fusion.blob_unreadable"
+                record.reason = _short(f"{type(exc).__name__}: {exc}")
+            continue
+        # The ASM header does not give the unit; a Fusion design is in centimetres.
+        model = dataclasses.replace(
+            model,
+            metadata=dataclasses.replace(model.metadata, units_mm=SOURCE_TO_TARGET),
+        )
+        stored = [
+            entity
+            for entity in model.entities
+            if isinstance(entity, BodyEntity)
+            or (isinstance(entity, RawEntity) and entity.type_name == "body")
+        ]
+        # A blob that does not number its entities is addressed by position.
+        positional = all(entity.entity_id in (None, -1) for entity in stored)
+        numbered: dict[Any, Any] = {}
+        for entity in stored:
+            numbered.setdefault(entity.entity_id, entity)
+        for record in wanted:
+            key = int(record.blob_key)  # type: ignore[arg-type]
+            if positional:
+                entity = stored[key] if 0 <= key < len(stored) else None
+            else:
+                entity = numbered.get(key)
+            if entity is None:
+                record.code = "fusion.body_key_missing"
+                record.reason = f"the ASM blob holds no body for key {key}"
+                continue
+            _convert_body(record, model, entity)
+    return records
+
+
+def read_source(
+    path: Path | str,
+    *,
+    limits: Any | None = None,
+    convert: bool = True,
+) -> FusionSource:
+    """Read one Fusion archive and (optionally) convert its shown bodies to OCCT.
+
+    ``limits`` is a ``buildf3d.Limits`` that tightens the reader's ceilings. A
+    file buildf3d cannot read and a missing geometry kernel are kept on the
+    result (``read_error``, ``kernel_missing``); only a path that is not a ZIP
+    archive raises.
+    """
+    source_path = Path(path)
+    if not source_path.is_file():
+        raise FusionReadError(f"Fusion source is not a file: {source_path}")
+    kit = _kit()
+    digest, byte_length = hash_file(source_path)
+    with source_path.open("rb") as stream:
+        head = stream.read(len(SIGNATURE))
+    if not is_zip_archive(head):
+        raise FusionReadError(f"not a Fusion archive (no ZIP header): {source_path}")
+
+    archive: Any | None = None
+    assembly: Any | None = None
+    read_error: Failure | None = None
+    started = time.perf_counter()
+    try:
+        if limits is None:
+            archive = kit.readfile(source_path, strict=False)
+        else:
+            archive = kit.readfile(source_path, limits=limits, strict=False)
+        assembly = archive.read_assembly(strict=False)
+    except (kit.FusionError, KeyError, OSError, ValueError, OverflowError) as exc:
+        read_error = _failure(exc, "fusion.unreadable")
+    read_seconds = time.perf_counter() - started
+    thumbnail = None if archive is None else _thumbnail(kit, archive)
+
+    bodies: dict[BodyKey, BodyRecord] = {}
+    kernel_missing = False
+    convert_seconds = 0.0
+    if assembly is not None:
+        started = time.perf_counter()
+        if convert:
+            try:
+                bodies = _convert(archive, assembly)
+            except ImportError:
+                kernel_missing = True
+                bodies = _shown_bodies(assembly)
+        else:
+            bodies = _shown_bodies(assembly)
+        convert_seconds = time.perf_counter() - started
+    return FusionSource(
+        path=source_path,
+        digest=digest,
+        byte_length=byte_length,
+        archive=archive,
+        assembly=assembly,
+        read_error=read_error,
+        bodies=bodies,
+        kernel_missing=kernel_missing,
+        thumbnail=thumbnail,
+        read_seconds=read_seconds,
+        convert_seconds=convert_seconds,
+    )
+
+
+# -- classification -----------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class Classification:
+    """What each shown body contributes."""
+
+    bodies: list[BodyRecord] = field(default_factory=list)
+    unsupported_reasons: Counter[str] = field(default_factory=Counter)
+
+    @property
+    def converted(self) -> list[BodyRecord]:
+        return [body for body in self.bodies if body.shape is not None]
+
+    def with_status(self, status: str) -> list[BodyRecord]:
+        return [body for body in self.bodies if body.status == status]
+
+
+def classify(source: FusionSource) -> Classification:
+    """Every shown body with its converted shape or the reason it has none."""
+    result = Classification(bodies=list(source.bodies.values()))
+    for body in result.bodies:
+        if body.status in {"unsupported", "failed"} and body.reason_key:
+            result.unsupported_reasons[body.reason_key] += 1
+    return result
+
+
+# -- placement ----------------------------------------------------------------------
+
+
+def transform_matrix(values: Any, *, scale: float = SOURCE_TO_TARGET) -> Matrix4:
+    """A row-major buildf3d transform (centimetres) as a matrix in millimetres."""
+    m = [float(value) for value in values]
+    return (
+        (m[0], m[1], m[2], m[3] * scale),
+        (m[4], m[5], m[6], m[7] * scale),
+        (m[8], m[9], m[10], m[11] * scale),
+        (0.0, 0.0, 0.0, 1.0),
+    )
+
+
+def inverse_rigid(matrix: Matrix4) -> Matrix4:
+    """The inverse of a rigid placement: the transposed rotation and its shift."""
+    rows = [tuple(float(value) for value in row[:3]) for row in matrix[:3]]
+    shift = [float(row[3]) for row in matrix[:3]]
+    turned = [tuple(rows[j][i] for j in range(3)) for i in range(3)]
+    back = [-sum(turned[i][k] * shift[k] for k in range(3)) for i in range(3)]
+    return (
+        (*turned[0], back[0]),
+        (*turned[1], back[1]),
+        (*turned[2], back[2]),
+        (0.0, 0.0, 0.0, 1.0),
+    )
+
+
+@dataclass(slots=True)
+class Instance:
+    """One placed component of the assembly (millimetres).
+
+    ``shown`` is false under a hidden occurrence path; ``hidden_here`` marks
+    the occurrence that is hidden while its parent is shown. ``local`` places
+    the instance in its parent, ``world`` in the root design.
+    """
+
+    index: int
+    parent: int | None
+    document_id: str
+    component_id: int
+    component_name: str | None
+    occurrence_document_id: str | None
+    occurrence_id: int | None
+    name: str
+    placement: str
+    world: Matrix4
+    local: Matrix4
+    shown: bool
+    hidden_here: bool
+    children: list[int] = field(default_factory=list)
+    bodies: list[BodyKey] = field(default_factory=list)
+    hidden_bodies: int = 0
+
+
+def instances(source: FusionSource) -> list[Instance]:
+    """The placed components in depth-first order, parents first."""
+    assembly = source.assembly
+    if assembly is None:
+        return []
+    result: list[Instance] = []
+    for index, item in enumerate(assembly.instances):
+        parent = item.parent
+        world = transform_matrix(item.transform)
+        above = None if parent is None else result[parent]
+        shown = bool(item.visible)
+        node = Instance(
+            index=index,
+            parent=parent,
+            document_id=item.document_id,
+            component_id=item.component_id,
+            component_name=item.component_name,
+            occurrence_document_id=item.occurrence_document_id,
+            occurrence_id=item.occurrence_id,
+            name=item.name,
+            placement=item.placement,
+            world=world,
+            local=(
+                world if above is None else matmul(inverse_rigid(above.world), world)
+            ),
+            shown=shown,
+            hidden_here=not shown and (above is None or above.shown),
+        )
+        result.append(node)
+        if above is not None:
+            above.children.append(index)
+    for use in assembly.body_uses:
+        node = result[use.instance]
+        if use.visible:
+            node.bodies.append((use.document_id, use.body_id))
+        elif node.shown:
+            node.hidden_bodies += 1
+    return result
+
+
+@dataclass(frozen=True, slots=True)
+class Placement:
+    """One converted body placed in the frame of the root design (millimetres)."""
+
+    body: BodyRecord
+    matrix: Matrix4
+    label: str
+
+
+def placements(source: FusionSource) -> list[Placement]:
+    """Every converted body at each place a shown occurrence puts it."""
+    result: list[Placement] = []
+    for node in instances(source):
+        if not node.shown:
+            continue
+        for key in node.bodies:
+            body = source.bodies.get(key)
+            if body is not None and body.shape is not None:
+                result.append(Placement(body, node.world, body.label))
+    return result
+
+
+# -- mapping --------------------------------------------------------------------------
+
+
+def _diagnostic(
+    code: str,
+    severity: str,
+    action: str,
+    message: str,
+    source_id: str,
+    details: dict[str, Any] | None = None,
+) -> ImportDiagnostic:
+    return ImportDiagnostic(
+        code=code,
+        severity=severity,  # type: ignore[arg-type]
+        action=action,  # type: ignore[arg-type]
+        message=message,
+        source_document_id=source_id,
+        details=details,
+    )
+
+
+class FusionImporter:
+    """Importer for Autodesk Fusion designs (``.f3d``, ``.f3z``).
+
+    ``limits`` is a ``buildf3d.Limits`` that tightens the reader's ceilings.
+    The adapter needs ``buildf3d`` and ``cq-acis[occt]``, which the
+    distribution requires on Python 3.11 and later.
+    """
+
+    format_name = "f3d"
+    suffixes = frozenset({".f3d", ".f3z"})
+
+    def __init__(self, *, limits: Any | None = None) -> None:
+        self.limits = limits
+
+    @property
+    def accepted_suffixes(self) -> frozenset[str]:
+        return self.suffixes
+
+    def probe(self, path: Path) -> float:
+        """Return a bounded confidence from the ZIP header and the suffix.
+
+        Many formats are ZIP archives, so a file without a Fusion suffix gets
+        a low confidence.
+        """
+        source_path = Path(path)
+        try:
+            if not source_path.is_file():
+                return 0.0
+            with source_path.open("rb") as stream:
+                head = stream.read(len(SIGNATURE))
+        except OSError:
+            return 0.0
+        if not is_zip_archive(head):
+            return 0.0
+        return 0.9 if source_path.suffix.lower() in self.suffixes else 0.1
+
+    def import_file(
+        self,
+        path: Path,
+        *,
+        options: ImportOptions,
+        resources: ResourceWriter,
+    ) -> ImportResult:
+        """Map one Fusion design to a package with its shown bodies."""
+        if options.ir_version != CURRENT_IR_VERSION:
+            raise UnsupportedIRVersionError(
+                f"{ADAPTER_NAME} supports IR {CURRENT_IR_VERSION}, "
+                f"not {options.ir_version}"
+            )
+        source = read_source(path, limits=self.limits)
+        return map_source(source, options=options, resources=resources)
+
+
+def _signature(matrix: Matrix4) -> tuple[float, ...]:
+    return tuple(round(float(value), 9) + 0.0 for row in matrix[:3] for value in row)
+
+
+def map_source(
+    source: FusionSource,
+    *,
+    options: ImportOptions,
+    resources: ResourceWriter,
+) -> ImportResult:
+    """Map an already read :class:`FusionSource` to an :class:`ImportResult`."""
+    key = source.digest[:12]
+    stem = source.path.stem or "model"
+    name_slug = slug(stem)
+    source_format = source.kind or source.path.suffix.lower().lstrip(".") or "f3d"
+    if source_format not in SOURCE_FORMATS:
+        source_format = "f3d"
+    source_id = f"source-{source_format}-{key}"
+    source_ref = SourceRef(document_id=source_id, source_kind="fusion-archive")
+    diagnostics: list[ImportDiagnostic] = []
+    assembly = source.assembly
+    classification = classify(source)
+    converted = classification.converted
+    sheets = classification.with_status("sheet")
+    unsupported = classification.with_status("unsupported")
+    failed = classification.with_status("failed")
+    missing = classification.with_status("missing")
+    thumbnail = source.thumbnail
+    tree = instances(source)
+    shown = [node for node in tree if node.shown]
+    issues = source.issues
+    issue_codes = Counter(code for _severity, code, _message in issues)
+
+    # Read state ------------------------------------------------------------------
+    blocked = True
+    if source.read_error is not None:
+        failure = source.read_error
+        diagnostics.append(
+            _diagnostic(
+                "FUSION_LIMIT" if failure.limit else "FUSION_READ_FAILED",
+                "error",
+                "unresolved",
+                (
+                    f"buildf3d stopped at a resource limit: {failure.message}"
+                    if failure.limit
+                    else f"buildf3d could not read the archive: {failure.message}"
+                ),
+                source_id,
+                failure.as_dict(),
+            )
+        )
+    elif not tree:
+        diagnostics.append(
+            _diagnostic(
+                "FUSION_DESIGN_UNSUPPORTED",
+                "error",
+                "unresolved",
+                (
+                    "The component tree of the design could not be read"
+                    + (f": {issues[0][2]}" if issues else ".")
+                ),
+                source_id,
+                {
+                    "status": source.status,
+                    "issues": dict(issue_codes.most_common(12)),
+                },
+            )
+        )
+    elif source.kernel_missing:
+        diagnostics.append(
+            _diagnostic(
+                "FUSION_KERNEL_MISSING",
+                "error",
+                "unresolved",
+                (
+                    "The geometry kernel is not installed (cq-acis's occt extra); "
+                    "the bodies cannot be converted."
+                ),
+                source_id,
+            )
+        )
+    else:
+        blocked = False
+    if tree and source.status not in {None, "complete"}:
+        diagnostics.append(
+            _diagnostic(
+                "FUSION_DESIGN_PARTIAL",
+                "warning",
+                "skipped",
+                (
+                    "Part of the design is stored in a layout buildf3d does not "
+                    f"read ({len(issues)} notes); the rest is converted."
+                ),
+                source_id,
+                {
+                    "status": source.status,
+                    "issues": dict(issue_codes.most_common(12)),
+                    "messages": [message for _s, _c, message in issues[:8]],
+                },
+            )
+        )
+
+    # Identifiers -----------------------------------------------------------------
+    documents = [] if assembly is None else list(assembly.documents)
+    document_number = {document.id: n for n, document in enumerate(documents)}
+    package_file = source_format == "f3z"
+    document_source = {
+        document.id: (
+            f"source-f3d-{document_number[document.id]}-{key}"
+            if package_file
+            else source_id
+        )
+        for document in documents
+    }
+
+    def product_of(document_id: str, component_id: int) -> str:
+        return f"product-{document_number[document_id]}-{component_id}-{key}"
+
+    ir_body_id = {
+        (body.document_id, body.body_id): (
+            f"body-{document_number[body.document_id]}-{body.body_id}-{key}"
+        )
+        for body in converted
+    }
+
+    # Geometry ------------------------------------------------------------------------
+    world_bounds: Bounds | None = None
+    for node in shown:
+        for body_key in node.bodies:
+            body = source.bodies.get(body_key)
+            if body is not None and body.bounds is not None:
+                world_bounds = merge_bounds(
+                    world_bounds, transform_bounds(body.bounds, node.world)
+                )
+    linear_deflection = max(
+        diagonal(world_bounds) * options.mesh_linear_deflection_ratio, 1e-6
+    )
+    shapes_by_key = {body.key: body.shape for body in converted}
+
+    # Configurations: instances of one component share a configuration when
+    # their children sit at the same places with the same visibility. A path
+    # pose can place the children of two instances differently; those
+    # instances get a configuration each.
+    configuration_of: dict[int, str] = {}
+    occurrence_of: dict[int, str] = {}
+    configurations: list[Configuration] = []
+    occurrences: list[Occurrence] = []
+    known: dict[tuple[Any, ...], str] = {}
+    members: dict[str, list[str]] = {}
+    hidden_configuration: dict[str, str] = {}
+    first_configuration: dict[str, str] = {}
+
+    def body_ids_of(node: Instance) -> list[str]:
+        return [ir_body_id[item] for item in node.bodies if item in ir_body_id]
+
+    def hidden_stub(node: Instance) -> str:
+        product_id = product_of(node.document_id, node.component_id)
+        stub = hidden_configuration.get(product_id)
+        if stub is None:
+            stub = f"configuration-hidden-{len(hidden_configuration)}-{key}"
+            hidden_configuration[product_id] = stub
+            configurations.append(
+                Configuration(
+                    id=stub,
+                    name="Hidden",
+                    product_id=product_id,
+                    body_ids=[],
+                    occurrence_ids=[],
+                    source=SourceRef(
+                        document_id=document_source[node.document_id],
+                        source_kind="fusion-component",
+                        source_id=str(node.component_id),
+                    ),
+                )
+            )
+        return stub
+
+    for node in reversed(tree):
+        if not node.shown:
+            if node.hidden_here:
+                configuration_of[node.index] = hidden_stub(node)
+            continue
+        product_id = product_of(node.document_id, node.component_id)
+        children = [tree[index] for index in node.children]
+        signature = (
+            product_id,
+            tuple(body_ids_of(node)),
+            tuple(
+                (
+                    child.occurrence_document_id,
+                    child.occurrence_id,
+                    _signature(child.local),
+                    child.hidden_here,
+                    configuration_of[child.index],
+                )
+                for child in children
+            ),
+        )
+        configuration_id = known.get(signature)
+        if configuration_id is None:
+            configuration_id = f"configuration-{len(known)}-{key}"
+            known[signature] = configuration_id
+            ids: list[str] = []
+            for child in children:
+                occurrence_id = f"occurrence-{len(occurrences)}-{key}"
+                ids.append(occurrence_id)
+                occurrences.append(
+                    Occurrence(
+                        id=occurrence_id,
+                        name=child.name.strip() or None,
+                        product_id=product_of(child.document_id, child.component_id),
+                        configuration_id=configuration_of[child.index],
+                        transform=Transform(matrix=child.local),  # type: ignore[arg-type]
+                        visible=False if child.hidden_here else None,
+                        source=SourceRef(
+                            document_id=document_source[
+                                child.occurrence_document_id or child.document_id
+                            ],
+                            source_kind="fusion-occurrence",
+                            source_id=str(child.occurrence_id),
+                            metadata={"placement": child.placement},
+                        ),
+                    )
+                )
+            members[configuration_id] = ids
+            configurations.append(
+                Configuration(
+                    id=configuration_id,
+                    name="Current",
+                    product_id=product_id,
+                    body_ids=body_ids_of(node),
+                    occurrence_ids=ids,
+                    source=SourceRef(
+                        document_id=document_source[node.document_id],
+                        source_kind="fusion-component",
+                        source_id=str(node.component_id),
+                    ),
+                )
+            )
+        configuration_of[node.index] = configuration_id
+        first_configuration[product_id] = configuration_id
+        for child, occurrence_id in zip(
+            children, members[configuration_id], strict=True
+        ):
+            occurrence_of[child.index] = occurrence_id
+
+    # glTF nodes: one per shown occurrence, then one per body of its component.
+    glb_nodes: list[GlbNode] = []
+    node_of: dict[int, int] = {}
+    for node in shown:
+        product_id = product_of(node.document_id, node.component_id)
+        parent = None if node.parent is None else node_of.get(node.parent)
+        own: int | None = None
+        if node.parent is not None:
+            own = len(glb_nodes)
+            glb_nodes.append(
+                GlbNode(
+                    name=node.name.strip()
+                    or (node.component_name or "").strip()
+                    or f"component {node.component_id}",
+                    parent=parent,
+                    matrix=node.local,
+                    key=None,
+                    extras={"id": occurrence_of[node.index], "product": product_id},
+                )
+            )
+            node_of[node.index] = own
+        for body_key in node.bodies:
+            body = source.bodies.get(body_key)
+            if body is None or body_key not in ir_body_id:
+                continue
+            glb_nodes.append(
+                GlbNode(
+                    name=body.label,
+                    parent=own,
+                    matrix=IDENTITY,
+                    key=body.key,
+                    extras={
+                        "id": ir_body_id[body_key],
+                        "product": product_id,
+                        "body": ir_body_id[body_key],
+                    },
+                )
+            )
+
+    root = tree[0] if tree else None
+    root_name = stem
+    if root is not None:
+        named = (root.component_name or "").strip()
+        if named.casefold() not in _PLACEHOLDER_NAMES:
+            root_name = named
+    root_product_id = (
+        f"product-{name_slug}-{key}"
+        if root is None
+        else product_of(root.document_id, root.component_id)
+    )
+    root_configuration_id = (
+        f"configuration-{name_slug}-{key}"
+        if root is None
+        else configuration_of[root.index]
+    )
+
+    resource_records: list[Any] = []
+    representations: list[GeometryRepresentation] = []
+    visualizations: list[Visualization] = []
+    representation_of_body: dict[BodyKey, str] = {}
+    glb_result = None
+    if converted and options.include_visualization_mesh:
+        glb_result = build_glb(
+            glb_nodes,
+            shapes_by_key,
+            linear_deflection=linear_deflection,
+            angular_deflection=options.mesh_angular_deflection,
+            include_edges=options.mesh_include_edges,
+            generator=f"{ADAPTER_NAME} {ADAPTER_VERSION}",
+            root_name=root_name,
+            root_extras={
+                "cad3d_ir_fusion": {
+                    "source_format": source_format,
+                    "buildf3d_version": buildf3d_version(),
+                    "cq_acis_version": cq_acis_version(),
+                    "linear_deflection_mm": linear_deflection,
+                    "angular_deflection_rad": options.mesh_angular_deflection,
+                }
+            },
+        )
+        if glb_result.failed_keys:
+            diagnostics.append(
+                _diagnostic(
+                    "FUSION_MESH_FAILED",
+                    "warning",
+                    "skipped",
+                    (
+                        f"{len(glb_result.failed_keys)} converted bodies could not be "
+                        "tessellated and are left out of the visualization."
+                    ),
+                    source_id,
+                    {"bodies": dict(list(glb_result.failed_keys.items())[:20])},
+                )
+            )
+        resource = resources.write_chunks(
+            id=f"resource-{name_slug}-{key}",
+            name=f"{stem} visualization mesh",
+            uri=f"geometry/{name_slug}-{key}.glb",
+            chunks=_iter_bytes(glb_result.payload),
+            media_type=GLB_MEDIA_TYPE,
+            encoding=GLB_ENCODING,
+            source=source_ref,
+            properties={
+                "buildf3d_version": buildf3d_version(),
+                "cq_acis_version": cq_acis_version(),
+            },
+        )
+        resource_records.append(resource)
+        placed = glb_result.placed_bounds or world_bounds
+        visualizations.append(
+            Visualization(
+                id=f"visualization-{name_slug}-{key}",
+                name=f"{stem} visualization",
+                kind="glb",
+                scope="package",
+                resource_id=resource.id,
+                units=UnitSystem(length_unit="mm"),
+                bounds=None if placed is None else BBox3(min=placed[0], max=placed[1]),
+                derivation=RepresentationDerivation(
+                    relation="tessellated",
+                    method=(
+                        "Fusion ASM bodies to OCCT (cq-acis) through OCCT "
+                        "BRepMesh_IncrementalMesh to glTF binary"
+                    ),
+                    tolerance=linear_deflection,
+                    source=source_ref,
+                    metadata={
+                        "include_edges": options.mesh_include_edges,
+                        "angular_deflection_rad": options.mesh_angular_deflection,
+                        "shared_meshes": len(shapes_by_key),
+                    },
+                ),
+                statistics={
+                    "triangles": glb_result.triangle_count,
+                    "line_segments": glb_result.line_segment_count,
+                    "placed_triangles": glb_result.placed_triangles,
+                    "placed_line_segments": glb_result.placed_line_segments,
+                    "vertices": glb_result.vertex_count,
+                    "nodes": glb_result.node_count,
+                    "meshes": glb_result.mesh_count,
+                    "materials": glb_result.material_count,
+                    "bodies": len(converted),
+                },
+                source=source_ref,
+            )
+        )
+    if converted and options.include_brep:
+        for position, body in enumerate(converted):
+            body_key = (body.document_id, body.body_id)
+            payload = brep_bytes(body.shape)
+            brep_resource = resources.write_chunks(
+                id=f"resource-brep-{position}-{key}",
+                name=f"{body.label} B-Rep",
+                uri=f"geometry/{name_slug}-{key}-{position}.brep",
+                chunks=_iter_bytes(payload),
+                media_type=BREP_MEDIA_TYPE,
+                encoding=BREP_ENCODING,
+                source=source_ref,
+                properties={"cq_acis_version": cq_acis_version(), "frame": "component"},
+            )
+            resource_records.append(brep_resource)
+            representation_id = f"representation-brep-{position}-{key}"
+            representations.append(
+                GeometryRepresentation(
+                    id=representation_id,
+                    name=f"{body.label} B-Rep",
+                    kind="brep",
+                    role="design",
+                    fidelity="exact" if body.exact else "approximate",
+                    resource_id=brep_resource.id,
+                    units=UnitSystem(length_unit="mm"),
+                    bounds=(
+                        None
+                        if body.bounds is None
+                        else BBox3(min=body.bounds[0], max=body.bounds[1])
+                    ),
+                    derivation=RepresentationDerivation(
+                        relation="converted",
+                        method="Fusion ASM body (cq-acis) to OCCT BRepTools ASCII",
+                        source=source_ref,
+                        metadata={
+                            "status": body.status,
+                            "stored_fits": len(body.approximations),
+                        },
+                    ),
+                    source=source_ref,
+                )
+            )
+            representation_of_body[body_key] = representation_id
+
+    # Package objects ---------------------------------------------------------------
+    bodies: list[Body] = []
+    for body in converted:
+        body_key = (body.document_id, body.body_id)
+        bodies.append(
+            Body(
+                id=ir_body_id[body_key],
+                name=body.label,
+                representation_ids=(
+                    [representation_of_body[body_key]]
+                    if body_key in representation_of_body
+                    else []
+                ),
+                source=SourceRef(
+                    document_id=document_source[body.document_id],
+                    source_kind="fusion-body",
+                    source_id=str(body.body_id),
+                    metadata={"status": body.status},
+                ),
+                properties={
+                    "fusion_body_id": body.body_id,
+                    "status": body.status,
+                    "faces": body.face_count,
+                    "volume_mm3": body.volume_mm3,
+                    "area_mm2": body.area_mm2,
+                    "stored_fits": len(body.approximations),
+                },
+            )
+        )
+    product_definitions: list[ProductDefinition] = []
+    seen_products: set[str] = set()
+    components_of: dict[str, dict[int, Any]] = {}
+    for node in tree:
+        if not node.shown and not node.hidden_here:
+            continue
+        product_id = product_of(node.document_id, node.component_id)
+        if product_id in seen_products:
+            continue
+        seen_products.add(product_id)
+        if node.document_id not in components_of:
+            design = documents[document_number[node.document_id]].design
+            components_of[node.document_id] = {
+                item.id: item for item in design.components
+            }
+        component = components_of[node.document_id].get(node.component_id)
+        has_children = component is not None and bool(component.occurrence_ids)
+        has_bodies = component is not None and bool(component.body_ids)
+        named = (node.component_name or "").strip()
+        product_definitions.append(
+            ProductDefinition(
+                id=product_id,
+                name=(
+                    root_name
+                    if node.parent is None
+                    else named or f"component {node.component_id}"
+                ),
+                kind=(
+                    "hybrid"
+                    if has_children and has_bodies
+                    else "assembly"
+                    if has_children
+                    else "part"
+                ),
+                source_document_id=document_source[node.document_id],
+                default_configuration_id=first_configuration.get(
+                    product_id, hidden_configuration.get(product_id)
+                ),
+                source=SourceRef(
+                    document_id=document_source[node.document_id],
+                    source_kind="fusion-component",
+                    source_id=str(node.component_id),
+                ),
+                properties={"fusion_component_id": node.component_id},
+            )
+        )
+    if root is None:
+        product_definitions.append(
+            ProductDefinition(
+                id=root_product_id,
+                name=stem,
+                kind="unknown",
+                source_document_id=source_id,
+                default_configuration_id=root_configuration_id,
+                source=source_ref,
+            )
+        )
+        configurations.append(
+            Configuration(
+                id=root_configuration_id,
+                name="Current",
+                product_id=root_product_id,
+                body_ids=[],
+                occurrence_ids=[],
+                source=source_ref,
+            )
+        )
+
+    # Remaining diagnostics ---------------------------------------------------------
+    hidden_instances = sum(node.hidden_here for node in tree)
+    hidden_bodies = sum(node.hidden_bodies for node in shown)
+    approximations = [item for body in converted for item in body.approximations]
+    approximated_curves = sum(
+        str(item.get("type", "")).endswith("curve") for item in approximations
+    )
+    approximated_surfaces = len(approximations) - approximated_curves
+    largest_fit = max(
+        (float(item.get("fit_tolerance_mm") or 0.0) for item in approximations),
+        default=0.0,
+    )
+    unresolved_links = issue_codes.get("assembly.link_unresolved", 0)
+    if converted:
+        diagnostics.append(
+            _diagnostic(
+                "FUSION_UNIT_CM",
+                "info",
+                "preserved",
+                "Fusion stores lengths in centimetres; the package is in millimetres.",
+                source_id,
+                {"source_unit": SOURCE_UNIT, "target_unit": TARGET_UNIT},
+            )
+        )
+        diagnostics.append(
+            _diagnostic(
+                "FUSION_EXACT_BREP",
+                "info",
+                "preserved",
+                (
+                    "Geometry is the B-Rep the design stores for its current "
+                    "bodies, converted to OCCT; exact surfaces are kept."
+                ),
+                source_id,
+                {
+                    "bodies_converted": len(converted),
+                    "bodies_with_stored_fits": sum(not b.exact for b in converted),
+                },
+            )
+        )
+        diagnostics.append(
+            _diagnostic(
+                "FUSION_APPEARANCE_NOT_READ",
+                "info",
+                "skipped",
+                "Appearances (colours) are not read; bodies use the default colour.",
+                source_id,
+            )
+        )
+    if hidden_instances or hidden_bodies:
+        diagnostics.append(
+            _diagnostic(
+                "FUSION_HIDDEN",
+                "info",
+                "skipped",
+                (
+                    f"{hidden_instances} hidden occurrences and {hidden_bodies} "
+                    "hidden bodies are left out of the visualization."
+                ),
+                source_id,
+                {"occurrences": hidden_instances, "bodies": hidden_bodies},
+            )
+        )
+    if unresolved_links:
+        diagnostics.append(
+            _diagnostic(
+                "FUSION_LINK_UNRESOLVED",
+                "warning",
+                "skipped",
+                (
+                    "The design places components of linked designs that are not "
+                    "in this file; those components are left out."
+                ),
+                source_id,
+                {"kind": source_format},
+            )
+        )
+    if approximations:
+        diagnostics.append(
+            _diagnostic(
+                "FUSION_APPROXIMATED_GEOMETRY",
+                "info",
+                "approximated",
+                (
+                    f"{approximated_curves} curves and {approximated_surfaces} "
+                    "surfaces defined by a procedure are represented by the "
+                    "B-spline fits stored with them (largest fit tolerance "
+                    f"{largest_fit:.3g} mm)."
+                ),
+                source_id,
+                {
+                    "curves": approximated_curves,
+                    "surfaces": approximated_surfaces,
+                    "largest_fit_tolerance_mm": largest_fit,
+                    "subtypes": dict(
+                        Counter(
+                            str(item.get("subtype") or item.get("type") or "unknown")
+                            for item in approximations
+                        ).most_common(12)
+                    ),
+                },
+            )
+        )
+    for group, code, text in (
+        (unsupported, "FUSION_BODY_UNSUPPORTED", "hold geometry that is not converted"),
+        (failed, "FUSION_BODY_FAILED", "could not be built"),
+    ):
+        if group:
+            diagnostics.append(
+                _diagnostic(
+                    code,
+                    "warning",
+                    "skipped",
+                    (
+                        f"{len(group)} of {len(classification.bodies)} bodies {text} "
+                        "and are left out."
+                    ),
+                    source_id,
+                    {
+                        "bodies": len(group),
+                        "reasons": dict(
+                            Counter(
+                                body.reason_key or "unknown" for body in group
+                            ).most_common(12)
+                        ),
+                        "messages": [body.reason for body in group[:8]],
+                    },
+                )
+            )
+    if sheets:
+        diagnostics.append(
+            _diagnostic(
+                "FUSION_BODY_SHEET",
+                "info",
+                "skipped",
+                (
+                    f"{len(sheets)} bodies are faces that do not close a volume "
+                    "(surface bodies) and are left out."
+                ),
+                source_id,
+                {"bodies": len(sheets)},
+            )
+        )
+    if missing and not source.kernel_missing:
+        diagnostics.append(
+            _diagnostic(
+                "FUSION_BODY_MISSING",
+                "warning",
+                "skipped",
+                (
+                    f"{len(missing)} of {len(classification.bodies)} bodies have no "
+                    "readable ASM body in the file and are left out."
+                ),
+                source_id,
+                {
+                    "bodies": len(missing),
+                    "reasons": dict(
+                        Counter(body.code or "unknown" for body in missing)
+                    ),
+                },
+            )
+        )
+    if not converted and not blocked:
+        diagnostics.append(
+            _diagnostic(
+                "FUSION_NO_GEOMETRY",
+                "error",
+                "unresolved",
+                "No body of the design yielded a displayable shape.",
+                source_id,
+                {
+                    "bodies": len(classification.bodies),
+                    "hidden_bodies": hidden_bodies,
+                    "hidden_occurrences": hidden_instances,
+                    "reasons": dict(classification.unsupported_reasons.most_common(12)),
+                },
+            )
+        )
+    if not converted and thumbnail is not None:
+        diagnostics.append(
+            _diagnostic(
+                "FUSION_PREVIEW_ONLY",
+                "warning",
+                "skipped",
+                (
+                    "No shape can be displayed; the preview image saved with the "
+                    "design is available."
+                ),
+                source_id,
+            )
+        )
+    if options.strict and not converted:
+        if source.read_error is not None:
+            reason = "unreadable archive"
+        elif not tree:
+            reason = "unreadable component tree"
+        elif source.kernel_missing:
+            reason = "missing geometry kernel"
+        else:
+            reason = "no displayable body"
+        raise FusionReadError(f"{reason} in Fusion design: {source.path}")
+
+    # Package --------------------------------------------------------------------
+    metadata: dict[str, Any] = {
+        "adapter": ADAPTER_NAME,
+        "adapter_version": ADAPTER_VERSION,
+        "buildf3d_version": buildf3d_version(),
+        "cq_acis_version": cq_acis_version(),
+        "source_format": source_format,
+        "design_status": source.status,
+    }
+    preview_length = 0
+    if thumbnail is not None:
+        preview_record = resources.write_chunks(
+            id=f"resource-preview-{name_slug}-{key}",
+            name=f"{stem} preview image",
+            uri=f"preview/{name_slug}-{key}.{thumbnail.suffix}",
+            chunks=(thumbnail.data,),
+            media_type=thumbnail.media_type,
+            encoding=thumbnail.suffix,
+            source=SourceRef(
+                document_id=source_id,
+                source_kind="fusion-preview",
+                source_id=thumbnail.media_type,
+            ),
+            properties={
+                "role": "preview-image",
+                "width": thumbnail.width,
+                "height": thumbnail.height,
+            },
+        )
+        resource_records.append(preview_record)
+        preview_length = len(thumbnail.data)
+        metadata["preview_resource_id"] = preview_record.id
+    source_documents = [
+        SourceDocument(
+            id=source_id,
+            name=source.path.name,
+            format=source_format,
+            uri=source.path.name,
+            sha256=source.digest,
+            properties={
+                "design_status": source.status,
+                "documents": len(documents),
+                "units": TARGET_UNIT,
+                "source_units": SOURCE_UNIT,
+            },
+        )
+    ]
+    if package_file:
+        used = {node.document_id for node in tree}
+        source_documents.extend(
+            SourceDocument(
+                id=document_source[document.id],
+                name=document.id,
+                format="f3d",
+                uri=document.id,
+                properties={
+                    "design_status": str(document.design.status),
+                    "container": source_id,
+                },
+            )
+            for document in documents
+            if document.id in used
+        )
+    package = CadPackage(
+        format="cad3d-ir",
+        version=CURRENT_IR_VERSION,
+        id=f"package-{source_format}-{key}",
+        name=root_name,
+        units=UnitSystem(length_unit="mm"),
+        coordinate_system=CoordinateSystem(),
+        source_documents=source_documents,
+        product_definitions=product_definitions,
+        configurations=configurations,
+        occurrences=occurrences,
+        bodies=bodies,
+        representations=representations,
+        resources=resource_records,
+        visualizations=visualizations,
+        roots=[
+            RootSelection(
+                product_id=root_product_id, configuration_id=root_configuration_id
+            )
+        ],
+        metadata=metadata,
+    )
+    if options.validate:
+        validate_package(package)
+
+    statistics: dict[str, Any] = {
+        "source_byte_length": source.byte_length,
+        "source_format": source_format,
+        "design_status": source.status,
+        "read_failed": source.read_error is not None,
+        "kernel_missing": source.kernel_missing,
+        "documents": len({node.document_id for node in tree}),
+        "components": len(seen_products),
+        "instances": len(shown),
+        "hidden_occurrences": hidden_instances,
+        "hidden_bodies": hidden_bodies,
+        "unresolved_links": unresolved_links,
+        "occurrences": len(occurrences),
+        "configurations": len(configurations),
+        "body_placements": sum(
+            1 for node in shown for item in node.bodies if item in ir_body_id
+        ),
+        "bodies": len(classification.bodies),
+        "bodies_converted": len(converted),
+        "bodies_open_shell": len(sheets),
+        "bodies_unsupported": len(unsupported),
+        "bodies_failed": len(failed),
+        "bodies_missing": len(missing),
+        "unsupported_reasons": dict(classification.unsupported_reasons),
+        "design_issues": dict(issue_codes),
+        "approximated_curves": approximated_curves,
+        "approximated_surfaces": approximated_surfaces,
+        "largest_fit_tolerance_mm": largest_fit,
+        "faces": sum(body.face_count for body in converted),
+        "unique_meshes": len(shapes_by_key),
+        "triangles": 0 if glb_result is None else glb_result.triangle_count,
+        "line_segments": 0 if glb_result is None else glb_result.line_segment_count,
+        "vertices": 0 if glb_result is None else glb_result.vertex_count,
+        "nodes": 0 if glb_result is None else glb_result.node_count,
+        "materials": 0 if glb_result is None else glb_result.material_count,
+        "visualization_byte_length": 0
+        if glb_result is None
+        else len(glb_result.payload),
+        "preview_byte_length": preview_length,
+        "linear_deflection_mm": linear_deflection,
+        "read_seconds": round(source.read_seconds, 3),
+        "convert_seconds": round(source.convert_seconds, 3),
+    }
+    return ImportResult(package=package, diagnostics=diagnostics, statistics=statistics)
+
+
+__all__ = [
+    "ADAPTER_NAME",
+    "ADAPTER_VERSION",
+    "BREP_ENCODING",
+    "BREP_MEDIA_TYPE",
+    "SIGNATURE",
+    "SOURCE_FORMATS",
+    "BodyRecord",
+    "Classification",
+    "Failure",
+    "FusionImporter",
+    "FusionSource",
+    "Instance",
+    "Placement",
+    "PreviewImage",
+    "buildf3d_version",
+    "classify",
+    "cq_acis_version",
+    "instances",
+    "inverse_rigid",
+    "is_zip_archive",
+    "map_source",
+    "placements",
+    "read_source",
+    "transform_matrix",
+]

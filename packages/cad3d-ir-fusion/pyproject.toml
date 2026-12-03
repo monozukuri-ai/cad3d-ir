@@ -1,0 +1,83 @@
+[project]
+name = "cad3d-ir-fusion"
+version = "0.1.0"
+description = "Autodesk Fusion design (F3D / F3Z) importer for cad3d-ir through buildf3d and cq-acis"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [
+    { name = "neka-nat", email = "nekanat.stock@gmail.com" },
+]
+keywords = [
+    "3d-cad",
+    "assembly",
+    "brep",
+    "f3d",
+    "f3z",
+    "fusion",
+    "gltf",
+    "step",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering",
+    "Typing :: Typed",
+]
+dependencies = [
+    "cad3d-ir>=0.3,<0.4",
+    # 0.4.3 holds the shared glTF helpers (cad3d_ir_step.shapes)
+    "cad3d-ir-step>=0.4.3,<0.5",
+    # 0.2: the design model and the assembly (read_design, read_assembly).
+    # buildf3d and cq-acis need Python 3.11 or later; on Python 3.10 this
+    # package installs without them and reading raises FusionImportError.
+    "buildf3d>=0.2,<0.3; python_version >= '3.11'",
+    # The OCCT extra only: shapes without CadQuery. 0.4.4 reads the ASM save
+    # version 22400.
+    "cq-acis[occt]>=0.4.4,<0.5; python_version >= '3.11'",
+]
+
+[project.urls]
+Homepage = "https://github.com/monozukuri-ai/cad3d-ir"
+Repository = "https://github.com/monozukuri-ai/cad3d-ir/tree/main/packages/cad3d-ir-fusion"
+Issues = "https://github.com/monozukuri-ai/cad3d-ir/issues"
+
+[project.scripts]
+cad3d-ir-fusion = "cad3d_ir_fusion.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.8.15,<0.9.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.4",
+    "ruff>=0.8",
+    "tomli>=2.0; python_version < '3.11'",
+]
+
+[tool.uv.sources]
+cad3d-ir = { workspace = true }
+cad3d-ir-step = { workspace = true }
+
+[tool.uv.build-backend]
+source-include = [
+    "tests/**",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]

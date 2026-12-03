@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+### cad3d-ir-fusion 0.1.0 (new)
+
+- New workspace member `packages/cad3d-ir-fusion`: an importer for Autodesk
+  Fusion designs and design packages (`.f3d`, `.f3z`) through
+  `buildf3d>=0.2` and `cq-acis[occt]>=0.4.4`. buildf3d reads the component
+  tree and places every occurrence (path pose records, operation tables,
+  stored placements), with the linked designs of an F3Z expanded in place;
+  cq-acis converts the current bodies of the shown components to exact OCCT
+  solids. Lengths go from centimetres to millimetres.
+- One product per placed component, occurrences with placements relative to
+  their parent, and a configuration per distinct arrangement of a component's
+  children, so the product graph expands to the placements the design shows.
+  Hidden occurrences stay in the package with `visible: false`; they and
+  hidden bodies are left out of the GLB.
+- The same GLB layout as the other B-Rep adapters (one node per shown
+  occurrence, one shared mesh per body), optional OCCT BREP resources, the
+  stored preview image as a resource, and `export_step` for a flat STEP
+  assembly of the placed solids.
+- Bodies that do not convert are left out and counted by outcome
+  (`FUSION_BODY_UNSUPPORTED`, `FUSION_BODY_SHEET`, `FUSION_BODY_FAILED`,
+  `FUSION_BODY_MISSING`); records buildf3d does not read and linked designs
+  the file does not hold are reported (`FUSION_DESIGN_PARTIAL`,
+  `FUSION_LINK_UNRESOLVED`). Appearances are not read.
+- MIT, like buildf3d and cq-acis. Both need Python 3.11 or later; on Python
+  3.10 the package installs without them and reading raises
+  `FusionImportError`.
+
 ### cad3d-ir-edrawings 0.3.3
 
 - Large assemblies import faster. The bounds of a placement no longer visit
