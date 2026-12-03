@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+### cad3d-ir-edrawings 0.3.3
+
+- Large assemblies import faster. The bounds of a placement no longer visit
+  the eight corners of the box of every body: a rounded sum never decreases
+  when one of its terms grows, so the smallest and the largest value of each
+  coordinate follow from the smaller and the larger product of each pair. A
+  placement whose result could depend on which corner supplies it (a
+  coordinate of exactly zero, values that are not finite) is still scanned
+  corner by corner, so the bounds are the same to the last bit.
+- The bounds of a body come from the GLB builder, which has scanned the
+  positions for its accessor, instead of being read from the buffer again.
+- The package and the GLB are the same as before, apart from the adapter
+  version they record. Requires cad3d-ir 0.3.1.
+
+### cad3d-ir 0.3.1
+
+- `GlbBuilder.vertex_bounds(vertices)` returns the bounds of a vertex set
+  registered with `add_vertices`: the `min` and `max` of its position
+  accessor. The positions of a vertex set are scanned once, where they were
+  scanned twice.
+- `GlbBuilder.build()` copies the binary buffer once, into the result. It
+  used to be copied three times, and the buffer of a large assembly holds
+  hundreds of megabytes.
+- Validation walks the models of a package without recursive generators;
+  numbers and strings are told apart by exact type and never queued. The
+  models are visited in the same order.
+- GLB output and validation results are unchanged.
+
 ### cad3d-ir-parasolid 0.3.3
 
 - Assemblies and instances are named from the file. The name attribute

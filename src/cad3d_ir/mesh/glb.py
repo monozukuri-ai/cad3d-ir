@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from math import isfinite
 from typing import Any, Final, Literal
 
-from cad3d_ir.mesh.geometry import Bounds, extend_bounds
+from cad3d_ir.mesh.geometry import Bounds
 from cad3d_ir.model.common import Matrix4
 
 GLB_MEDIA_TYPE: Final = "model/gltf-binary"
@@ -115,11 +115,39 @@ def _payload_bounds(payload: bytes) -> Bounds:
     return (min(xs), min(ys), min(zs)), (max(xs), max(ys), max(zs))
 
 
+def _merge_bounds(total: Bounds | None, bounds: Bounds) -> Bounds:
+    """Grow ``total`` by a box: ``extend_bounds(total, [*low, *high])``."""
+    (low_x, low_y, low_z), (high_x, high_y, high_z) = bounds
+    # The smaller and the larger of each pair, with the comparisons min() and
+    # max() make on a two-item list (the first item wins a tie).
+    low = (
+        high_x if high_x < low_x else low_x,
+        high_y if high_y < low_y else low_y,
+        high_z if high_z < low_z else low_z,
+    )
+    high = (
+        high_x if high_x > low_x else low_x,
+        high_y if high_y > low_y else low_y,
+        high_z if high_z > low_z else low_z,
+    )
+    if total is None:
+        return low, high
+    return (
+        (min(total[0][0], low[0]), min(total[0][1], low[1]), min(total[0][2], low[2])),
+        (
+            max(total[1][0], high[0]),
+            max(total[1][1], high[1]),
+            max(total[1][2], high[2]),
+        ),
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class _VertexSet:
     position_accessor: int
     normal_accessor: int | None
     count: int
+    bounds: Bounds
 
 
 def gltf_matrix(matrix: Matrix4) -> list[float]:
@@ -346,18 +374,32 @@ class GlbBuilder:
             normal_payload = _float32_payload(normals, name="normals")
             if len(normal_payload) != len(payload):
                 raise ValueError("normals must match positions")
-        position_accessor = self._add_float_payload(payload, bounds=True)
+        # The positions are scanned once: the same bounds go to the accessor,
+        # to the builder's total and to :meth:`vertex_bounds`.
+        bounds = _payload_bounds(payload)
+        position_accessor = self._add_float_payload(payload, bounds=bounds)
         normal_accessor = (
             None
             if normal_payload is None
-            else self._add_float_payload(normal_payload, bounds=False)
+            else self._add_float_payload(normal_payload, bounds=None)
         )
         count = len(payload) // 12
-        self._vertex_sets.append(_VertexSet(position_accessor, normal_accessor, count))
+        self._vertex_sets.append(
+            _VertexSet(position_accessor, normal_accessor, count, bounds)
+        )
         self._vertex_count += count
-        low, high = _payload_bounds(payload)
-        self._bounds = extend_bounds(self._bounds, [*low, *high])
+        self._bounds = _merge_bounds(self._bounds, bounds)
         return len(self._vertex_sets) - 1
+
+    def vertex_bounds(self, vertices: int) -> Bounds:
+        """Return the axis-aligned bounds of a vertex set from :meth:`add_vertices`.
+
+        The values are the stored ``float32`` positions, in package units and
+        before any node transform: the ``min`` and ``max`` of its accessor.
+        """
+        if not 0 <= vertices < len(self._vertex_sets):
+            raise ValueError(f"unknown vertex set {vertices}")
+        return self._vertex_sets[vertices].bounds
 
     def add_triangles(
         self,
@@ -505,16 +547,22 @@ class GlbBuilder:
             allow_nan=False,
         ).encode("utf-8")
         json_bytes += b" " * (-len(json_bytes) % 4)
-        binary = bytes(self._binary) + b"\0" * (-len(self._binary) % 4)
-        total_length = 12 + 8 + len(json_bytes) + (8 + len(binary) if binary else 0)
-        chunks = [
+        # The buffer is copied once, into the result: a large assembly holds
+        # hundreds of megabytes here.
+        padding = b"\0" * (-len(self._binary) % 4)
+        binary_length = len(self._binary) + len(padding)
+        total_length = (
+            12 + 8 + len(json_bytes) + (8 + binary_length if binary_length else 0)
+        )
+        chunks: list[bytes | bytearray] = [
             struct.pack("<4sII", _GLB_MAGIC, 2, total_length),
             struct.pack("<II", len(json_bytes), _JSON_CHUNK),
             json_bytes,
         ]
-        if binary:
-            chunks.append(struct.pack("<II", len(binary), _BIN_CHUNK))
-            chunks.append(binary)
+        if binary_length:
+            chunks.append(struct.pack("<II", binary_length, _BIN_CHUNK))
+            chunks.append(self._binary)
+            chunks.append(padding)
         return b"".join(chunks)
 
     # -- internals -----------------------------------------------------------
@@ -546,7 +594,7 @@ class GlbBuilder:
             raise ValueError(f"unknown vertex set {vertices}")
         return self._vertex_sets[vertices]
 
-    def _add_float_payload(self, payload: bytes, *, bounds: bool) -> int:
+    def _add_float_payload(self, payload: bytes, *, bounds: Bounds | None) -> int:
         view = self._add_buffer_view(payload, target=_ARRAY_BUFFER)
         accessor: dict[str, Any] = {
             "bufferView": view,
@@ -554,9 +602,9 @@ class GlbBuilder:
             "count": len(payload) // 12,
             "type": "VEC3",
         }
-        if bounds:
+        if bounds is not None:
             # glTF requires POSITION bounds; they are the float32-rounded values.
-            low, high = _payload_bounds(payload)
+            low, high = bounds
             accessor["min"] = list(low)
             accessor["max"] = list(high)
         self._accessors.append(accessor)

@@ -67,3 +67,70 @@ def test_colours_follow_the_kit_alpha_convention() -> None:
     assert color_name(None) == "faces"
     assert color_name((1.0, 0.0, 0.0, 1.0)) == "#ff0000"
     assert color_name((0.0, 0.0, 1.0, 0.5)) == "#0000ff/80"
+
+
+def _corner_scan(bounds, local, matrix):
+    """The definition placed_bounds must match: every corner, then min and max."""
+    from cad3d_ir.mesh.geometry import extend_bounds
+
+    from cad3d_ir_edrawings.display import transform_point
+
+    low, high = local
+    corners: list[float] = []
+    for x in (low[0], high[0]):
+        for y in (low[1], high[1]):
+            for z in (low[2], high[2]):
+                corners.extend(transform_point(matrix, (x, y, z)))
+    return extend_bounds(bounds, corners)
+
+
+def test_placed_bounds_equal_the_corner_scan_bit_for_bit() -> None:
+    import random
+
+    def bits(box) -> bytes:
+        return struct.pack("<6d", *box[0], *box[1])
+
+    inf, nan = float("inf"), float("nan")
+    special = [0.0, -0.0, 1.0, -1.0, 2.5, -2.5, 1e-310, 1e308, -1e308, inf, -inf, nan]
+    rnd = random.Random(20261202)
+
+    def number(wild: bool) -> float:
+        if wild and rnd.random() < 0.4:
+            return rnd.choice(special)
+        return rnd.uniform(-500.0, 500.0)
+
+    def box(wild: bool):
+        return (
+            (number(wild), number(wild), number(wild)),
+            (number(wild), number(wild), number(wild)),
+        )
+
+    def matrix(wild: bool):
+        if rnd.random() < 0.3:
+            # A placement along the axes: zeros in the rotation block, so
+            # coordinates of exactly zero (of either sign) appear.
+            rows = [[0.0, 0.0, 0.0, 0.0] for _ in range(3)]
+            for row, column in enumerate(rnd.sample(range(3), 3)):
+                rows[row][column] = rnd.choice([1.0, -1.0])
+                rows[row][3] = rnd.choice([0.0, -0.0, number(wild)])
+            if rnd.random() < 0.5:
+                rows[rnd.randrange(3)][rnd.randrange(3)] = -0.0
+        else:
+            rows = [[number(wild) for _ in range(4)] for _ in range(3)]
+        return (*(tuple(row) for row in rows), (0.0, 0.0, 0.0, 1.0))
+
+    for index in range(20000):
+        wild = index % 2 == 0
+        prior = None if rnd.random() < 0.3 else box(wild)
+        local, placement = box(wild), matrix(wild)
+        expected = _corner_scan(prior, local, placement)
+        assert bits(placed_bounds(prior, local, placement)) == bits(expected), (
+            prior,
+            local,
+            placement,
+        )
+    # A flat body on the z = 0 plane: both zeros of the scan are kept as they are.
+    flat = ((-1.0, -2.0, 0.0), (1.0, 2.0, 0.0))
+    assert bits(placed_bounds(None, flat, IDENTITY)) == bits(
+        _corner_scan(None, flat, IDENTITY)
+    )

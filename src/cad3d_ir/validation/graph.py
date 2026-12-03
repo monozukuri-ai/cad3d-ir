@@ -34,17 +34,40 @@ def _add_duplicate_reference_issues(
         )
 
 
+# Values that cannot hold a model. A package of a large assembly holds millions
+# of numbers and strings, so they are told apart by exact type before the
+# ``isinstance`` checks and never queued.
+_ATOMS = frozenset({str, int, float, bool, bytes, type(None)})
+# The field names of each model class, last field first (the order they are
+# queued in).
+_FIELD_NAMES: dict[type[BaseModel], tuple[str, ...]] = {}
+
+
 def _iter_models(value: Any) -> Iterable[BaseModel]:
-    if isinstance(value, BaseModel):
-        yield value
-        for field_name in type(value).model_fields:
-            yield from _iter_models(getattr(value, field_name))
-    elif isinstance(value, list | tuple):
-        for item in value:
-            yield from _iter_models(item)
-    elif isinstance(value, dict):
-        for item in value.values():
-            yield from _iter_models(item)
+    """Yield every model under ``value``, depth first in field and item order."""
+    stack = [value]
+    while stack:
+        value = stack.pop()
+        if isinstance(value, BaseModel):
+            yield value
+            cls = type(value)
+            names = _FIELD_NAMES.get(cls)
+            if names is None:
+                names = _FIELD_NAMES[cls] = tuple(reversed(cls.model_fields))
+            # Queued in reverse, so the first field is visited first.
+            stack.extend(
+                [
+                    item
+                    for name in names
+                    if type(item := getattr(value, name)) not in _ATOMS
+                ]
+            )
+        elif isinstance(value, list | tuple):
+            stack.extend([item for item in reversed(value) if type(item) not in _ATOMS])
+        elif isinstance(value, dict):
+            stack.extend(
+                [item for item in reversed(value.values()) if type(item) not in _ATOMS]
+            )
 
 
 def _validate_source_ref(

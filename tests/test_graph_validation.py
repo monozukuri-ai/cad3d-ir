@@ -139,3 +139,34 @@ def test_occurrence_has_one_snapshot_owner() -> None:
 
     with pytest.raises(IRValidationError, match="MULTIPLE_OCCURRENCE_OWNERS"):
         validate_package(package)
+
+
+def test_models_are_walked_depth_first_through_fields_lists_and_dicts() -> None:
+    from typing import Any
+
+    from pydantic import BaseModel
+
+    from cad3d_ir.validation.graph import _iter_models
+
+    class Leaf(BaseModel):
+        name: str
+        matrix: tuple[tuple[float, ...], ...] = ((1.0, 0.0), (0.0, 1.0))
+
+    class Node(BaseModel):
+        name: str
+        first: Leaf | None = None
+        items: list[Any] = []
+        table: dict[str, Any] = {}
+        last: Leaf | None = None
+
+    inner = Node(name="inner", first=Leaf(name="d"), items=[(Leaf(name="e"), 1.5)])
+    root = Node(
+        name="root",
+        first=Leaf(name="a"),
+        items=[Leaf(name="b"), "text", [Leaf(name="c"), None], inner],
+        table={"x": 1, "y": Leaf(name="f"), "z": {"deep": Leaf(name="g")}},
+        last=Leaf(name="h"),
+    )
+    names = [model.name for model in _iter_models([root, 3, (Leaf(name="i"),)])]
+    assert names == ["root", "a", "b", "c", "inner", "d", "e", "f", "g", "h", "i"]
+    assert list(_iter_models("text")) == []

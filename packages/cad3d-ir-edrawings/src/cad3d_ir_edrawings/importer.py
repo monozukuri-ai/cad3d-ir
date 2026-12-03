@@ -77,7 +77,7 @@ from cad3d_ir_edrawings.errors import (
 from cad3d_ir_edrawings.preview import PreviewImage, preview_image
 
 ADAPTER_NAME = "cad3d-ir-edrawings"
-ADAPTER_VERSION = "0.3.2"
+ADAPTER_VERSION = "0.3.3"
 DEFAULT_SCALE_MM_PER_UNIT = 1000.0
 """SOLIDWORKS writers store metres and omit ``model_units``."""
 

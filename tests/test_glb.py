@@ -331,3 +331,46 @@ def test_packed_buffer_input_is_validated() -> None:
     with pytest.raises(ValueError, match="must not be empty"):
         builder.add_lines(mesh, vertices=vertices, indices=b"")
     assert builder.vertex_count == 4
+
+
+def test_vertex_bounds_are_the_accessor_bounds_of_one_vertex_set() -> None:
+    builder = GlbBuilder(generator="test", root_name="bounds")
+    first = builder.add_vertices(positions=struct.pack("<12f", *_UNIT_SQUARE))
+    # float32 keeps 0.1 as 0.10000000149011612: the bounds are the stored values.
+    second = builder.add_vertices(positions=[0.1, -2.0, 5.0, -0.0, 3.0, 4.0])
+    assert builder.vertex_bounds(first) == ((0.0, 0.0, 0.0), (1.0, 1.0, 0.0))
+    stored = struct.unpack("<f", struct.pack("<f", 0.1))[0]
+    assert builder.vertex_bounds(second) == ((-0.0, -2.0, 4.0), (stored, 3.0, 5.0))
+    assert builder.bounds == ((0.0, -2.0, 0.0), (1.0, 3.0, 5.0))
+    with pytest.raises(ValueError, match="unknown vertex set"):
+        builder.vertex_bounds(2)
+    mesh = builder.add_mesh("first")
+    builder.add_triangles(mesh, vertices=first, indices=_TWO_TRIANGLES)
+    builder.add_node("first", mesh=mesh)
+    document = _json_chunk(builder.build())
+    accessor = document["accessors"][0]
+    assert (tuple(accessor["min"]), tuple(accessor["max"])) == builder.vertex_bounds(
+        first
+    )
+
+
+def test_builder_bounds_match_extend_bounds_on_every_vertex_set() -> None:
+    # The total is merged without building lists; the result is what
+    # extend_bounds gives for the corners of each set, NaN and signed zeros
+    # included (the first value met wins a tie).
+    nan = float("nan")
+    sets = [
+        [1.0, 2.0, 3.0, -1.0, 5.0, 0.5],
+        [0.0, -0.0, 0.0, -0.0, 0.0, -0.0],
+        [nan, 1.0, 2.0, 3.0, nan, 4.0],
+        [7.0, 7.0, 7.0],
+    ]
+    builder = GlbBuilder(generator="test", root_name="bounds")
+    expected = None
+    for positions in sets:
+        handle = builder.add_vertices(positions=positions)
+        low, high = builder.vertex_bounds(handle)
+        expected = extend_bounds(expected, [*low, *high])
+        assert struct.pack("<6d", *builder.bounds[0], *builder.bounds[1]) == (
+            struct.pack("<6d", *expected[0], *expected[1])
+        )

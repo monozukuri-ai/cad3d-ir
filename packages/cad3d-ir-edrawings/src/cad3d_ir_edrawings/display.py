@@ -110,11 +110,80 @@ def local_bounds(positions: bytes) -> Bounds | None:
 
 def placed_bounds(bounds: Bounds | None, local: Bounds, matrix: Matrix4) -> Bounds:
     """Extend ``bounds`` by the eight corners of ``local`` moved by ``matrix``."""
-    low, high = local
+    (low_x, low_y, low_z), (high_x, high_y, high_z) = local
+    a0, b0, c0, d0 = matrix[0]
+    a1, b1, c1, d1 = matrix[1]
+    a2, b2, c2, d2 = matrix[2]
+    total = (
+        low_x + high_x + low_y + high_y + low_z + high_z
+        + a0 + b0 + c0 + d0 + a1 + b1 + c1 + d1 + a2 + b2 + c2 + d2
+    )  # fmt: skip
+    if total - total == 0.0:  # every input is finite
+        # A coordinate of a corner is ((a*x + b*y) + c*z) + d. A rounded sum
+        # never decreases when a term grows, so the smallest (largest) of the
+        # eight values is the one built from the smaller (larger) product of
+        # each pair, and no corner has to be visited.
+        p, q = a0 * low_x, a0 * high_x
+        if q < p:
+            p, q = q, p
+        r, s = b0 * low_y, b0 * high_y
+        if s < r:
+            r, s = s, r
+        t, u = c0 * low_z, c0 * high_z
+        if u < t:
+            t, u = u, t
+        min_x, max_x = p + r + t + d0, q + s + u + d0
+        p, q = a1 * low_x, a1 * high_x
+        if q < p:
+            p, q = q, p
+        r, s = b1 * low_y, b1 * high_y
+        if s < r:
+            r, s = s, r
+        t, u = c1 * low_z, c1 * high_z
+        if u < t:
+            t, u = u, t
+        min_y, max_y = p + r + t + d1, q + s + u + d1
+        p, q = a2 * low_x, a2 * high_x
+        if q < p:
+            p, q = q, p
+        r, s = b2 * low_y, b2 * high_y
+        if s < r:
+            r, s = s, r
+        t, u = c2 * low_z, c2 * high_z
+        if u < t:
+            t, u = u, t
+        min_z, max_z = p + r + t + d2, q + s + u + d2
+        check = min_x + max_x + min_y + max_y + min_z + max_z
+        # A zero is the one value whose sign depends on which corner supplies
+        # it, and an overflow can turn into a NaN on the way: both are left to
+        # the corner scan below.
+        if (
+            check - check == 0.0
+            and min_x != 0.0
+            and max_x != 0.0
+            and min_y != 0.0
+            and max_y != 0.0
+            and min_z != 0.0
+            and max_z != 0.0
+        ):
+            if bounds is None:
+                return (min_x, min_y, min_z), (max_x, max_y, max_z)
+            return (
+                (
+                    min(bounds[0][0], min_x),
+                    min(bounds[0][1], min_y),
+                    min(bounds[0][2], min_z),
+                ),
+                (
+                    max(bounds[1][0], max_x),
+                    max(bounds[1][1], max_y),
+                    max(bounds[1][2], max_z),
+                ),
+            )
     corners: list[float] = []
-    for x in (low[0], high[0]):
-        for y in (low[1], high[1]):
-            for z in (low[2], high[2]):
+    for x in (low_x, high_x):
+        for y in (low_y, high_y):
+            for z in (low_z, high_z):
                 corners.extend(transform_point(matrix, (x, y, z)))
     extended = extend_bounds(bounds, corners)
     assert extended is not None
@@ -250,7 +319,8 @@ def build_display_glb(
             if normals is not None and len(normals) != len(positions):
                 normals = None
             handle = builder.add_vertices(positions=positions, normals=normals)
-            cached = (handle, local_bounds(positions))
+            # The builder has scanned the positions for its accessor.
+            cached = (handle, builder.vertex_bounds(handle))
             vertex_sets[body] = cached
             triangles[body] = bytes(buffers.triangles.data)
             edges[body] = bytes(buffers.edges.data)
