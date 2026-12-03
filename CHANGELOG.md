@@ -30,6 +30,17 @@
   models are visited in the same order.
 - GLB output and validation results are unchanged.
 
+### cad3d-ir-parasolid 0.3.4
+
+- Large files import faster. The adapter asks parasolid-kit for a conversion
+  that does not measure the shape it built (`to_occt(measure=False)`): the
+  optimal bounding box, the surface area and the volume of the kernel shape
+  were computed for every file and read by nothing here. BRepCheck still
+  decides whether the shape is shown with the `PARASOLID_SHAPE_INVALID`
+  warning.
+- The package and the GLB are the same as before, apart from the versions
+  they record. Requires parasolid-kit 0.4.1.
+
 ### cad3d-ir-parasolid 0.3.3
 
 - Assemblies and instances are named from the file. The name attribute

@@ -303,6 +303,37 @@ def test_invalid_shape_is_shown_with_a_warning(
     assert validate_glb_bytes(_visualization_payload(result, output)).valid
 
 
+def test_conversion_does_not_measure_the_built_shape(
+    box_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The adapter reads no metrics of the kernel shape, so it asks parasolid-kit
+    # for a conversion that leaves them out; the bounds of the body are its own.
+    import cad3d_ir_parasolid.importer as importer
+
+    reports = []
+    convert = importer.to_occt
+
+    def recorded(*args, **kwargs):
+        conversion = convert(*args, **kwargs)
+        reports.append(conversion.report)
+        return conversion
+
+    monkeypatch.setattr(importer, "to_occt", recorded)
+    output = tmp_path / "out"
+    result = _import(box_path, output)
+    (report,) = reports
+    assert report.options.measure is False
+    assert report.metrics.volume is None and report.metrics.bounding_box is None
+    assert report.occt_valid is True
+    assert result.statistics["bodies_converted"] == 1
+    (visualization,) = result.package.visualizations
+    assert visualization.statistics["triangles"] == 12
+    bounds = visualization.bounds
+    assert bounds is not None
+    for axis, size in enumerate(BOX_EXTENT):
+        assert bounds.max[axis] - bounds.min[axis] == pytest.approx(size, abs=1e-6)
+
+
 def test_unsupported_schema_key_fails_closed(
     unsupported_path: Path, tmp_path: Path
 ) -> None:

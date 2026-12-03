@@ -1,6 +1,6 @@
 [project]
 name = "cad3d-ir-parasolid"
-version = "0.3.3"
+version = "0.3.4"
 description = "Parasolid transmit-file (X_T / X_B) importer for cad3d-ir through parasolid-kit"
 readme = "README.md"
 license = "MIT"
@@ -37,8 +37,10 @@ dependencies = [
     # 0.3.11: partial conversion, attributes (colours and names), spun surfaces,
     # instance placement, the schema families of other Parasolid builds and the
     # standard keys of Parasolid 9 to 16. 0.3.12: partial conversion returns a
-    # shape BRepCheck rejects with a warning instead of failing.
-    "parasolid-kit[occt]>=0.3.12,<0.4",
+    # shape BRepCheck rejects with a warning instead of failing. 0.4.1:
+    # ``to_occt(measure=False)``, a conversion that does not measure the shape
+    # it built.
+    "parasolid-kit[occt]>=0.4.1,<0.5",
 ]
 
 [project.urls]

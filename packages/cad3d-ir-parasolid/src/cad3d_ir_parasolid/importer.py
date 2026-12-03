@@ -75,7 +75,7 @@ from cad3d_ir_parasolid.shapes import (
 )
 
 ADAPTER_NAME = "cad3d-ir-parasolid"
-ADAPTER_VERSION = "0.3.3"
+ADAPTER_VERSION = "0.3.4"
 SOURCE_FORMAT = "x_t"
 BREP_MEDIA_TYPE = "application/vnd.opencascade.brep"
 BREP_ENCODING = "occt-brep-ascii-v1"
@@ -369,6 +369,9 @@ def read_source(
                 partial=partial,
                 limits=limits.interop_limits(),
                 source_identity=source_path.name,
+                # Nothing here reads the metrics of the built shape (the
+                # bounds are taken with shape_bounds). BRepCheck still runs.
+                measure=False,
             )
         except InteropDependencyError as exc:
             kernel_missing = True
