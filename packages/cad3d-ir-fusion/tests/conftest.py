@@ -99,10 +99,20 @@ def instance(
     )
 
 
-def use(instance_index: int, body_id: int, *, visible: bool = True) -> Any:
-    """A stand-in for a ``buildf3d.BodyUseInfo``."""
+def use(
+    instance_index: int,
+    body_id: int,
+    *,
+    visible: bool = True,
+    color: tuple[float, float, float, float] | None = None,
+) -> Any:
+    """A stand-in for a ``buildf3d.BodyUseInfo``; ``color`` is display sRGB."""
     return SimpleNamespace(
-        instance=instance_index, document_id=DOC, body_id=body_id, visible=visible
+        instance=instance_index,
+        document_id=DOC,
+        body_id=body_id,
+        visible=visible,
+        color=color,
     )
 
 

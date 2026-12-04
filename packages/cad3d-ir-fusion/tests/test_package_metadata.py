@@ -24,10 +24,10 @@ def test_adapter_depends_on_core_step_and_the_readers_only_in_this_direction() -
     dependencies = adapter["project"]["dependencies"]
     assert any(item.startswith("cad3d-ir>=") for item in dependencies)
     assert any(item.startswith("cad3d-ir-step>=0.4.3") for item in dependencies)
-    # The design model and the assembly arrive with buildf3d 0.2.
-    assert any(item.startswith("buildf3d>=0.2") for item in dependencies)
+    # Appearances arrive with buildf3d 0.3.
+    assert any(item.startswith("buildf3d>=0.3") for item in dependencies)
     # The OCCT extra only: the adapter must not pull CadQuery in.
-    assert any(item.startswith("cq-acis[occt]>=0.4.4") for item in dependencies)
+    assert any(item.startswith("cq-acis[occt]>=0.4.5") for item in dependencies)
     assert all("cadquery]" not in item for item in dependencies)
     assert all("fusion" not in item for item in core["project"]["dependencies"])
     assert all("buildf3d" not in item for item in core["project"]["dependencies"])

@@ -21,6 +21,11 @@ from cad3d_ir_fusion import (
     placements,
     read_source,
 )
+from cad3d_ir_fusion.importer import (
+    _face_appearance_key,
+    display_hex,
+    linear_colour,
+)
 
 from .conftest import (
     converted,
@@ -36,6 +41,26 @@ OPTIONS = ImportOptions(
     include_visualization_mesh=True, include_brep=False, strict=False
 )
 PEG_VOLUME = 282.743338823
+# Display colours of the tray fixture: plate, peg material, peg top, third peg.
+PLATE_HEX, STEEL_HEX, CAP_HEX, PAINT_HEX = "#336699", "#808080", "#ff0000", "#bf8020"
+
+
+def _materials(gltf: dict) -> dict[int, str]:
+    """Display colour of each glTF material."""
+    return {
+        index: display_hex(tuple(item["pbrMetallicRoughness"]["baseColorFactor"]))
+        for index, item in enumerate(gltf["materials"])
+    }
+
+
+def _mesh_colours(gltf: dict, mesh: int) -> list[str]:
+    """Display colours of the triangle primitives of a mesh, in stored order."""
+    colours = _materials(gltf)
+    return [
+        colours[item["material"]]
+        for item in gltf["meshes"][mesh]["primitives"]
+        if item.get("mode", 4) == 4
+    ]
 
 
 def _json_chunk(payload: bytes) -> dict:
@@ -114,10 +139,16 @@ def test_tray_becomes_products_with_placed_occurrences(
     assert _codes(result) == {
         "FUSION_UNIT_CM",
         "FUSION_EXACT_BREP",
-        "FUSION_APPEARANCE_NOT_READ",
+        "FUSION_APPEARANCE_COLOURS",
         "FUSION_HIDDEN",
     }
+    notice = next(
+        item for item in result.diagnostics if item.code == "FUSION_APPEARANCE_COLOURS"
+    )
+    assert "3 of 3 placed bodies and 1 single face carry a colour" in notice.message
     statistics = result.statistics
+    assert statistics["coloured_placements"] == 3
+    assert statistics["coloured_faces"] == statistics["bodies_with_face_colours"] == 1
     assert statistics["source_format"] == "f3d"
     assert statistics["design_status"] == "complete"
     assert statistics["documents"] == 1 and statistics["components"] == 2
@@ -179,8 +210,22 @@ def test_tray_becomes_products_with_placed_occurrences(
         (child,) = placed[occurrence.id]["children"]
         assert nodes[child]["extras"]["body"] == peg_id and "mesh" in nodes[child]
     assert placed[plate_id]["name"] == "Plate" and "mesh" in placed[plate_id]
-    assert len({node["mesh"] for node in nodes if "mesh" in node}) == 2
     assert "cad3d_ir_fusion" in json.dumps(gltf)
+    # Colours: the plate has its own appearance. The peg shows its material,
+    # with another appearance on its top face. The third peg has an appearance
+    # applied to its occurrence, so it has a mesh of its own.
+    peg_meshes = [
+        nodes[placed[occurrence.id]["children"][0]]["mesh"]
+        for occurrence in (children[0], children[2])
+    ]
+    assert len({placed[plate_id]["mesh"], *peg_meshes}) == 3
+    assert statistics["unique_meshes"] == 3
+    assert _mesh_colours(gltf, placed[plate_id]["mesh"]) == [PLATE_HEX]
+    assert sorted(_mesh_colours(gltf, peg_meshes[0])) == sorted([STEEL_HEX, CAP_HEX])
+    assert sorted(_mesh_colours(gltf, peg_meshes[1])) == sorted([PAINT_HEX, CAP_HEX])
+    assert bodies[peg_id].properties["coloured_faces"] == 1
+    assert bodies[peg_id].properties["material"] == "Steel"
+    assert "coloured_faces" not in bodies[plate_id].properties
 
     preview = next(
         item
@@ -525,3 +570,96 @@ def test_partial_designs_and_missing_links_are_warnings(tmp_path: Path) -> None:
     }
     assert result.statistics["design_issues"] == partial.details["issues"]
     assert result.statistics["bodies_converted"] == 1
+
+
+def test_colours_are_display_values_stored_linear() -> None:
+    assert linear_colour(None) is None
+    assert linear_colour((0.5, "x", 0.5, 1.0)) is None
+    assert linear_colour((0.5, float("nan"), 0.5, 1.0)) is None
+    assert linear_colour((0.2, 0.4, 0.6, 1.0)) == pytest.approx(
+        (0.0331048, 0.1328683, 0.3185468, 1.0), abs=1e-6
+    )
+    # Values outside the range are clamped, and the round trip is exact per byte.
+    assert linear_colour((-1.0, 2.0, 0.0, 3.0)) == (0.0, 1.0, 0.0, 1.0)
+    for value in (0, 1, 10, 11, 128, 254, 255):
+        colour = linear_colour((value / 255, value / 255, value / 255, 1.0))
+        assert display_hex(colour) == "#" + f"{value:02x}" * 3
+
+
+def test_face_appearance_key_follows_the_attribute_chain() -> None:
+    from types import SimpleNamespace
+
+    def ref(index: int):
+        return SimpleNamespace(index=index, is_null=index < 0)
+
+    def attribute(following: int, name: str, value: object):
+        values = (ref(following), ref(-1), ref(0), name, 1, value)
+        return SimpleNamespace(type_name="ATTRIB_CUSTOM-attrib", values=values)
+
+    key = "0BADC0DE-0000-4000-8000-00000000F001"
+    entities = [
+        SimpleNamespace(raw=SimpleNamespace(attributes=ref(1))),
+        attribute(2, "Another_attrib_def", "x"),
+        attribute(-1, "NEUTRON_Material_attrib_def", key),
+        SimpleNamespace(raw=SimpleNamespace(attributes=ref(-1))),
+        SimpleNamespace(raw=SimpleNamespace(attributes=ref(5))),
+        # An attribute that names itself as the next one.
+        attribute(5, "Another_attrib_def", "x"),
+    ]
+    model = SimpleNamespace(entities=entities)
+    assert _face_appearance_key(model, 0) == key.lower()
+    assert _face_appearance_key(model, 3) is None
+    assert _face_appearance_key(model, 4) is None
+    assert _face_appearance_key(model, 99) is None
+
+
+def test_placements_of_one_body_can_differ_in_colour(tmp_path: Path) -> None:
+    red, green = (1.0, 0.0, 0.0, 1.0), (0.0, 1.0, 0.0, 1.0)
+    blue = linear_colour((0.0, 0.0, 1.0, 1.0))
+    # Faces 1 and 2 carry a key; only one of the keys has a colour.
+    body = converted(
+        0, 30, name="Block", face_palette={"a": blue}, face_keys={1: "a", 2: "b"}
+    )
+    source = stand_in_source(
+        tmp_path,
+        instances=(
+            instance(3),
+            instance(5, parent=0, occurrence_id=10, name="Block:1"),
+            instance(5, parent=0, occurrence_id=11, name="Block:2"),
+            instance(5, parent=0, occurrence_id=12, name="Block:3"),
+            instance(5, parent=0, occurrence_id=13, name="Block:4"),
+        ),
+        uses=(
+            use(1, 30, color=red),
+            use(2, 30, color=green),
+            use(3, 30, color=red),
+            use(4, 30),
+        ),
+        bodies=(body,),
+    )
+    assert body.face_colours == {1: blue}
+    assert [
+        display_hex(item.colour) if item.colour else None for item in placements(source)
+    ] == [
+        "#ff0000",
+        "#00ff00",
+        "#ff0000",
+        None,
+    ]
+    result = _map(source, tmp_path / "package")
+    assert "FUSION_APPEARANCE_COLOURS" in _codes(result)
+    statistics = result.statistics
+    assert statistics["body_placements"] == 4
+    assert statistics["coloured_placements"] == 3 and statistics["coloured_faces"] == 1
+    # One mesh per colour of the body: red (used twice), green and the default.
+    assert statistics["unique_meshes"] == 3
+    gltf = _json_chunk(_visualization_payload(result, tmp_path / "package"))
+    meshes = [node["mesh"] for node in gltf["nodes"] if "mesh" in node]
+    assert meshes[0] == meshes[2] and len(set(meshes)) == 3
+    default = display_hex((0.72, 0.74, 0.78, 1.0))
+    assert [sorted(_mesh_colours(gltf, mesh)) for mesh in meshes] == [
+        ["#0000ff", "#ff0000"],
+        ["#0000ff", "#00ff00"],
+        ["#0000ff", "#ff0000"],
+        sorted(["#0000ff", default]),
+    ]

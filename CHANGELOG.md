@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### cad3d-ir-fusion 0.1.1
+
+- Colours follow the appearances of the design. A placed body takes the
+  appearance applied to the body, else the one applied to the nearest
+  occurrence above it, else the one of its physical material; a face with an
+  appearance of its own keeps it. The GLB and `export_step` carry the colours,
+  and `FUSION_APPEARANCE_COLOURS` reports how many placed bodies and faces
+  have one. A placement that an occurrence appearance colours differently
+  from the other placements of its body gets a mesh of its own. Textures and
+  transparency are not read.
+- `FUSION_APPEARANCE_NOT_READ` is now reported only when no colour was read.
+- `Placement.colour`, `Instance.colours`, `BodyRecord.face_colours` and
+  `BodyRecord.material_name`; `statistics` gains `coloured_placements`,
+  `coloured_faces` and `bodies_with_face_colours`, and
+  `FusionStepResult` gains `coloured_placements` and `coloured_faces`.
+- Needs `buildf3d>=0.3` (appearances) and `cq-acis[occt]>=0.4.5`
+  (`CadQueryConverter.source_faces`). The test designs now carry appearances.
+- `export_step` writes one shape per body and colour and gives every colour to
+  a solid or a face, so a body of several solids and a placement coloured by
+  an occurrence appearance keep their colour in other readers.
+- `FUSION_MESH_FAILED` counts a body once when it has several meshes.
+
 ### cad3d-ir-fusion 0.1.0 (new)
 
 - New workspace member `packages/cad3d-ir-fusion`: an importer for Autodesk

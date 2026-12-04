@@ -11,11 +11,20 @@ the same design can be written as a STEP assembly (`export_step`).
 
 A Fusion design stores lengths in centimetres; the package is in millimetres.
 
+Colours follow the appearances of the design. A placed body takes the
+appearance applied to the body, else the one applied to the nearest
+occurrence above it, else the one of its physical material. A face with an
+appearance of its own keeps it. The GLB and the STEP file carry these colours
+(`FUSION_APPEARANCE_COLOURS`). In the STEP file every colour sits on a solid
+or a face: a placement that an occurrence appearance colours differently from
+the other placements of its body is written as a shape of its own.
+
 What the adapter does not do:
 
 - It reads the bodies the design stores for its current state. Nothing is
   recomputed from the timeline.
-- Appearances are not read; bodies use the default colour.
+- Of an appearance it reads the colour only: no textures, no transparency and
+  no other material properties.
 - Hidden occurrences and hidden bodies are left out of the visualization
   (`FUSION_HIDDEN`). A hidden occurrence stays in the package with
   `visible: false`.
@@ -78,8 +87,10 @@ can feed both `map_source` and `export_step`.
   representation when `include_brep` is set (one OCCT BREP resource per body,
   in the frame of its component; `approximate` when stored fits stand in).
 - One package `Visualization` (GLB, millimetres, Z up): one glTF node per
-  shown occurrence, nested like the occurrences, and one node and one shared
-  mesh per body. Node `extras.id` names the occurrence or the body.
+  shown occurrence, nested like the occurrences, and one node per placed
+  body. Placements of a body share one mesh; a placement that an occurrence
+  appearance colours differently has a mesh of its own. Node `extras.id`
+  names the occurrence or the body.
 - The preview image the design stores, when it has one, as a resource with
   `properties.role == "preview-image"`; `metadata.preview_resource_id` names
   it. It is written even when no body converts, so a caller can show it.
@@ -92,7 +103,8 @@ can feed both `map_source` and `export_step`.
 | --- | --- |
 | `FUSION_UNIT_CM` | Lengths are converted from centimetres to millimetres (info) |
 | `FUSION_EXACT_BREP` | Geometry is the B-Rep the design stores, converted to OCCT (info) |
-| `FUSION_APPEARANCE_NOT_READ` | Appearances are not read; default colour (info) |
+| `FUSION_APPEARANCE_COLOURS` | Bodies and faces carry the colour of their appearance, with counts (info) |
+| `FUSION_APPEARANCE_NOT_READ` | No appearance colour was read; default colour (info) |
 | `FUSION_HIDDEN` | Hidden occurrences and bodies are left out of the visualization (info) |
 | `FUSION_APPROXIMATED_GEOMETRY` | Stored B-spline fits stand in for procedural curves and surfaces (info) |
 | `FUSION_BODY_SHEET` | Bodies whose faces do not close a volume are left out (info) |
@@ -114,8 +126,10 @@ the design, counts of documents, components, shown instances and hidden
 occurrences, body counts by outcome (`bodies_converted`, `bodies_open_shell`,
 `bodies_unsupported`, `bodies_failed`, `bodies_missing`), the reasons by
 converter code, the counts of approximated curves and surfaces with the
-largest fit tolerance, triangle counts and the read and conversion times, so a
-caller can show what was and was not read.
+largest fit tolerance, the coloured placements and faces
+(`coloured_placements` of `body_placements`, `coloured_faces`), triangle
+counts and the read and conversion times, so a caller can show what was and
+was not read.
 
 ## License
 

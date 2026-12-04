@@ -189,6 +189,18 @@ package (`.f3z`) to the IR through
   Each converted body is one `Body`, one shared glTF mesh and one node per
   placement, built with `cad3d_ir_step.shapes.build_glb`. `include_brep`
   writes one OCCT BREP resource per body.
+- Colours follow the appearances of the design
+  (`FUSION_APPEARANCE_COLOURS`). buildf3d gives each placed body the
+  appearance applied to the body, else the one applied to the nearest
+  occurrence above it, else the one of its physical material, and the colour
+  of each appearance, stored beside its use or in the material library of the
+  document. A face names an appearance of its own in an attribute of the ASM
+  body; cq-acis maps the faces of the converted solid back to the stored
+  faces. The design holds display (sRGB) values and the glTF materials hold
+  linear ones. A placement that an occurrence appearance colours differently
+  from the other placements of its body has a mesh of its own. Textures,
+  transparency and other material properties are not read; when no colour is
+  read the bodies use the default colour (`FUSION_APPEARANCE_NOT_READ`).
 - Bodies that do not convert stay out of the package and are counted by
   outcome: geometry the converter does not build (`FUSION_BODY_UNSUPPORTED`),
   faces that do not close a volume (`FUSION_BODY_SHEET`), failures
@@ -196,12 +208,11 @@ package (`.f3z`) to the IR through
   (`FUSION_BODY_MISSING`).
 - Records in a layout buildf3d does not read are skipped and reported
   (`FUSION_DESIGN_PARTIAL`), as are components of linked designs the file
-  does not hold (`FUSION_LINK_UNRESOLVED`). Appearances are not read
-  (`FUSION_APPEARANCE_NOT_READ`).
+  does not hold (`FUSION_LINK_UNRESOLVED`).
 - The preview image the design stores is written as a `preview-image`
   resource whether or not a body converts, so a caller can fall back to it.
 - `export_step` writes the placed solids as a flat STEP assembly, using the
-  STEP adapter's writer.
+  STEP adapter's writer, with the same body and face colours.
 
 The test designs under `packages/cad3d-ir-fusion/tests/data` were assembled
 from the documented layouts with buildf3d's fixture builders and hold ASM

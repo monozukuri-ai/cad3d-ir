@@ -7,8 +7,13 @@ adapter writes one glTF binary with the same conventions as the STEP adapter:
 one node per shown occurrence and one node per body.
 
 A Fusion design stores lengths in centimetres; the package is in millimetres.
-Hidden occurrences and hidden bodies are left out of the visualization, and
-appearances (colours) are not read.
+Hidden occurrences and hidden bodies are left out of the visualization.
+
+Colours follow the appearances of the design. A placed body takes the
+appearance applied to the body, else the one applied to the nearest
+occurrence above it, else the one of its physical material; buildf3d resolves
+that order. Faces with an appearance of their own keep it. Only the colour of
+an appearance is read: textures and transparency are not.
 """
 
 from __future__ import annotations
@@ -54,6 +59,7 @@ from cad3d_ir_step.shapes import (
     Bounds,
     GlbNode,
     Matrix4,
+    Rgba,
     brep_bytes,
     build_glb,
     diagonal,
@@ -69,7 +75,7 @@ from cad3d_ir_fusion.errors import (
 )
 
 ADAPTER_NAME = "cad3d-ir-fusion"
-ADAPTER_VERSION = "0.1.0"
+ADAPTER_VERSION = "0.1.1"
 SOURCE_FORMATS = ("f3d", "f3z")
 BREP_MEDIA_TYPE = "application/vnd.opencascade.brep"
 BREP_ENCODING = "occt-brep-ascii-v1"
@@ -176,6 +182,67 @@ class PreviewImage:
     height: int | None
 
 
+def linear_colour(value: Any) -> Rgba | None:
+    """A display (sRGB) RGBA of the design as the linear RGBA glTF and OCCT hold."""
+    if value is None:
+        return None
+    try:
+        red, green, blue, alpha = (float(item) for item in value)
+    except (TypeError, ValueError):
+        return None
+    if not all(math.isfinite(item) for item in (red, green, blue, alpha)):
+        return None
+
+    def channel(item: float) -> float:
+        item = min(max(item, 0.0), 1.0)
+        if item <= 0.04045:
+            return item / 12.92
+        return ((item + 0.055) / 1.055) ** 2.4
+
+    return (channel(red), channel(green), channel(blue), min(max(alpha, 0.0), 1.0))
+
+
+def display_hex(colour: Rgba) -> str:
+    """``#rrggbb`` of a linear colour, as the design shows it."""
+
+    def channel(item: float) -> int:
+        item = min(max(item, 0.0), 1.0)
+        shown = 12.92 * item if item <= 0.0031308 else 1.055 * item ** (1 / 2.4) - 0.055
+        return round(min(max(shown, 0.0), 1.0) * 255)
+
+    return "#{:02x}{:02x}{:02x}".format(*(channel(item) for item in colour[:3]))
+
+
+# Name of the ASM attribute that gives a face the key of its appearance.
+_FACE_APPEARANCE_ATTRIBUTE = "NEUTRON_Material_attrib_def"
+_ATTRIBUTE_CHAIN_LIMIT = 256
+
+
+def _face_appearance_key(model: Any, face_index: int) -> str | None:
+    """Key of the appearance that an ASM face carries in its attributes."""
+    entities = model.entities
+    try:
+        face = entities[face_index]
+        attribute = getattr(face, "raw", face).attributes
+        for _ in range(_ATTRIBUTE_CHAIN_LIMIT):
+            if attribute.is_null:
+                return None
+            entity = entities[attribute.index]
+            raw = getattr(entity, "raw", entity)
+            values = raw.values
+            if (
+                str(raw.type_name).startswith("ATTRIB_CUSTOM")
+                and len(values) >= 6
+                and values[3] == _FACE_APPEARANCE_ATTRIBUTE
+                and isinstance(values[-1], str)
+            ):
+                return values[-1].lower()
+            attribute = values[0]
+    except (AttributeError, IndexError, TypeError):
+        return None
+    return None
+
+
 @dataclass(slots=True)
 class BodyRecord:
     """One shown body with its converted shape and outcome.
@@ -201,10 +268,24 @@ class BodyRecord:
     area_mm2: float | None = None
     bounds: Bounds | None = None
     approximations: tuple[dict[str, Any], ...] = ()
+    material_name: str | None = None
+    #: Linear colour of each face appearance of the body, by appearance key.
+    face_palette: dict[str, Rgba] = field(default_factory=dict)
+    #: Appearance key of the faces that carry one, by ``TopExp.MapShapes`` index.
+    face_keys: dict[int, str] = field(default_factory=dict)
 
     @property
     def key(self) -> str:
         return f"body-{self.index}"
+
+    @property
+    def face_colours(self) -> dict[int, Rgba]:
+        """Linear colour of the faces with an appearance of their own."""
+        return {
+            index: self.face_palette[key]
+            for index, key in self.face_keys.items()
+            if key in self.face_palette
+        }
 
     @property
     def label(self) -> str:
@@ -315,6 +396,12 @@ def _convert_body(record: BodyRecord, model: Any, entity: Any) -> None:
         record.approximations = tuple(
             dict(item) for item in getattr(converter, "approximations", ())
         )
+        source_faces = getattr(converter, "source_faces", None)
+        if record.face_palette and source_faces is not None:
+            for position, face_index in source_faces(shape).items():
+                key = _face_appearance_key(model, face_index)
+                if key is not None:
+                    record.face_keys[int(position)] = key
     except ImportError:
         raise
     except CadQueryConversionError as exc:
@@ -364,6 +451,14 @@ def _shown_bodies(assembly: Any) -> dict[BodyKey, BodyRecord]:
                 if mapped
                 else "the design names no ASM body for it"
             ),
+            material_name=getattr(info, "material_name", None),
+            face_palette={
+                str(face_key).lower(): colour
+                for face_key, value in (
+                    getattr(info, "face_colors", None) or {}
+                ).items()
+                if (colour := linear_colour(value)) is not None
+            },
         )
     return records
 
@@ -576,6 +671,8 @@ class Instance:
     hidden_here: bool
     children: list[int] = field(default_factory=list)
     bodies: list[BodyKey] = field(default_factory=list)
+    #: Linear colour of each entry of ``bodies`` at this place, or ``None``.
+    colours: list[Rgba | None] = field(default_factory=list)
     hidden_bodies: int = 0
 
 
@@ -614,6 +711,7 @@ def instances(source: FusionSource) -> list[Instance]:
         node = result[use.instance]
         if use.visible:
             node.bodies.append((use.document_id, use.body_id))
+            node.colours.append(linear_colour(getattr(use, "color", None)))
         elif node.shown:
             node.hidden_bodies += 1
     return result
@@ -626,6 +724,8 @@ class Placement:
     body: BodyRecord
     matrix: Matrix4
     label: str
+    #: Linear colour of the body at this place, or ``None``.
+    colour: Rgba | None = None
 
 
 def placements(source: FusionSource) -> list[Placement]:
@@ -634,10 +734,10 @@ def placements(source: FusionSource) -> list[Placement]:
     for node in instances(source):
         if not node.shown:
             continue
-        for key in node.bodies:
+        for key, colour in zip(node.bodies, node.colours, strict=True):
             body = source.bodies.get(key)
             if body is not None and body.shape is not None:
-                result.append(Placement(body, node.world, body.label))
+                result.append(Placement(body, node.world, body.label, colour))
     return result
 
 
@@ -852,7 +952,36 @@ def map_source(
     linear_deflection = max(
         diagonal(world_bounds) * options.mesh_linear_deflection_ratio, 1e-6
     )
-    shapes_by_key = {body.key: body.shape for body in converted}
+    # One mesh per body and colour: an appearance applied to an occurrence can
+    # colour one placement of a body differently from another.
+    shapes_by_key: dict[str, Any] = {}
+    body_colours: dict[str, Rgba] = {}
+    face_colours: dict[str, dict[int, Rgba]] = {}
+    mesh_key_of: dict[tuple[BodyKey, Rgba | None], str] = {}
+    body_of_mesh: dict[str, str] = {}
+    variants: Counter[BodyKey] = Counter()
+
+    def mesh_key(body_key: BodyKey, colour: Rgba | None) -> str:
+        known = mesh_key_of.get((body_key, colour))
+        if known is not None:
+            return known
+        body = source.bodies[body_key]
+        number = variants[body_key]
+        variants[body_key] += 1
+        key_ = body.key if number == 0 else f"{body.key}-{number}"
+        mesh_key_of[(body_key, colour)] = key_
+        body_of_mesh[key_] = body.key
+        shapes_by_key[key_] = body.shape
+        if colour is not None:
+            body_colours[key_] = colour
+        painted = {
+            index: face_colour
+            for index, face_colour in body.face_colours.items()
+            if face_colour != colour
+        }
+        if painted:
+            face_colours[key_] = painted
+        return key_
 
     # Configurations: instances of one component share a configuration when
     # their children sit at the same places with the same visibility. A path
@@ -982,7 +1111,7 @@ def map_source(
                 )
             )
             node_of[node.index] = own
-        for body_key in node.bodies:
+        for body_key, colour in zip(node.bodies, node.colours, strict=True):
             body = source.bodies.get(body_key)
             if body is None or body_key not in ir_body_id:
                 continue
@@ -991,7 +1120,7 @@ def map_source(
                     name=body.label,
                     parent=own,
                     matrix=IDENTITY,
-                    key=body.key,
+                    key=mesh_key(body_key, colour),
                     extras={
                         "id": ir_body_id[body_key],
                         "product": product_id,
@@ -999,6 +1128,18 @@ def map_source(
                     },
                 )
             )
+
+    body_placements = sum(
+        1 for node in shown for item in node.bodies if item in ir_body_id
+    )
+    coloured_placements = sum(
+        1
+        for node in shown
+        for item, colour in zip(node.bodies, node.colours, strict=True)
+        if item in ir_body_id and colour is not None
+    )
+    coloured_faces = sum(len(body.face_colours) for body in converted)
+    bodies_with_face_colours = sum(bool(body.face_colours) for body in converted)
 
     root = tree[0] if tree else None
     root_name = stem
@@ -1031,6 +1172,8 @@ def map_source(
             include_edges=options.mesh_include_edges,
             generator=f"{ADAPTER_NAME} {ADAPTER_VERSION}",
             root_name=root_name,
+            body_colours=body_colours,
+            face_colours=face_colours,
             root_extras={
                 "cad3d_ir_fusion": {
                     "source_format": source_format,
@@ -1042,17 +1185,21 @@ def map_source(
             },
         )
         if glb_result.failed_keys:
+            # A body with several colours has several meshes; report it once.
+            failed_meshes: dict[str, str] = {}
+            for mesh, reason in glb_result.failed_keys.items():
+                failed_meshes.setdefault(body_of_mesh.get(mesh, mesh), reason)
             diagnostics.append(
                 _diagnostic(
                     "FUSION_MESH_FAILED",
                     "warning",
                     "skipped",
                     (
-                        f"{len(glb_result.failed_keys)} converted bodies could not be "
+                        f"{len(failed_meshes)} converted bodies could not be "
                         "tessellated and are left out of the visualization."
                     ),
                     source_id,
-                    {"bodies": dict(list(glb_result.failed_keys.items())[:20])},
+                    {"bodies": dict(list(failed_meshes.items())[:20])},
                 )
             )
         resource = resources.write_chunks(
@@ -1177,6 +1324,12 @@ def map_source(
                     "volume_mm3": body.volume_mm3,
                     "area_mm2": body.area_mm2,
                     "stored_fits": len(body.approximations),
+                    **({"material": body.material_name} if body.material_name else {}),
+                    **(
+                        {"coloured_faces": len(body.face_colours)}
+                        if body.face_colours
+                        else {}
+                    ),
                 },
             )
         )
@@ -1288,15 +1441,41 @@ def map_source(
                 },
             )
         )
-        diagnostics.append(
-            _diagnostic(
-                "FUSION_APPEARANCE_NOT_READ",
-                "info",
-                "skipped",
-                "Appearances (colours) are not read; bodies use the default colour.",
-                source_id,
+        if coloured_placements or coloured_faces:
+            diagnostics.append(
+                _diagnostic(
+                    "FUSION_APPEARANCE_COLOURS",
+                    "info",
+                    "preserved",
+                    (
+                        "Colours follow the appearances of the design: "
+                        f"{coloured_placements} of {body_placements} placed bodies "
+                        f"and {coloured_faces} single "
+                        f"face{'' if coloured_faces == 1 else 's'} carry a colour. "
+                        "Textures and transparency are not read."
+                    ),
+                    source_id,
+                    {
+                        "placements": body_placements,
+                        "coloured_placements": coloured_placements,
+                        "coloured_faces": coloured_faces,
+                        "bodies_with_face_colours": bodies_with_face_colours,
+                    },
+                )
             )
-        )
+        else:
+            diagnostics.append(
+                _diagnostic(
+                    "FUSION_APPEARANCE_NOT_READ",
+                    "info",
+                    "skipped",
+                    (
+                        "No appearance colour was read from the design; bodies "
+                        "use the default colour."
+                    ),
+                    source_id,
+                )
+            )
     if hidden_instances or hidden_bodies:
         diagnostics.append(
             _diagnostic(
@@ -1552,9 +1731,10 @@ def map_source(
         "unresolved_links": unresolved_links,
         "occurrences": len(occurrences),
         "configurations": len(configurations),
-        "body_placements": sum(
-            1 for node in shown for item in node.bodies if item in ir_body_id
-        ),
+        "body_placements": body_placements,
+        "coloured_placements": coloured_placements,
+        "coloured_faces": coloured_faces,
+        "bodies_with_face_colours": bodies_with_face_colours,
         "bodies": len(classification.bodies),
         "bodies_converted": len(converted),
         "bodies_open_shell": len(sheets),
@@ -1602,9 +1782,11 @@ __all__ = [
     "buildf3d_version",
     "classify",
     "cq_acis_version",
+    "display_hex",
     "instances",
     "inverse_rigid",
     "is_zip_archive",
+    "linear_colour",
     "map_source",
     "placements",
     "read_source",

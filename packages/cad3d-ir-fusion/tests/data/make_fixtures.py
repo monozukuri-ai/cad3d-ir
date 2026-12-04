@@ -12,6 +12,7 @@ Needs ``cq-acis[cadquery]``.
 
 from __future__ import annotations
 
+import struct
 import sys
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,69 @@ ROOT_BODIES, PEG_BODIES = 21, 22
 PLATE, TOOL, PEG_BODY = 31, 32, 33
 PLATE_MAP, PEG_MAP = 40, 42
 
+# Appearances of the tray design. Colours are display sRGB, as a design
+# stores them: beside the use, or in the material library of the document.
+PLATE_PAINT, PLATE_COLOUR = "PLATE-PAINT", (0.2, 0.4, 0.6, 1.0)
+CAP_PAINT, CAP_COLOUR = "CAP-PAINT", (1.0, 0.0, 0.0, 1.0)
+CAP_KEY = "0badc0de-0000-4000-8000-00000000f001"
+STEEL, STEEL_LOOK, STEEL_COLOUR = "STEEL", "STEEL-LOOK", (0.5, 0.5, 0.5, 1.0)
+PEG_PAINT, PEG_COLOUR = "PEG-PAINT", (0.75, 0.5, 0.125, 1.0)
+_END = b"\x0e\x03End\x0e\x02of\x0e\x03ASM\r\x04data"
+
+
+def painted_cap(data: bytes, key: str) -> bytes:
+    """The ASM body with an appearance key on its highest planar face.
+
+    A face names its appearance in a ``NEUTRON_Material_attrib_def``
+    attribute. The attribute record is appended to the entities and the face
+    record is pointed at it.
+    """
+    import cq_acis as a
+
+    model = a.parse_sab_model(data, source_id="fixture")
+    entities = model.entities
+    planes = {e.index: e for e in entities if isinstance(e, a.PlaneSurfaceEntity)}
+    face = max(
+        (
+            e
+            for e in entities
+            if isinstance(e, a.FaceEntity) and e.surface.index in planes
+        ),
+        key=lambda item: planes[item.surface.index].origin.z,
+    )
+    start = face.raw.source.start_offset
+    head = b"\r\x04face\x0c"
+    if not data.endswith(_END) or data[start : start + 11] != head + b"\xff" * 4:
+        raise ValueError("unexpected layout of the authored ASM body")
+
+    def pointer(value: int) -> bytes:
+        return b"\x0c" + struct.pack("<i", value)
+
+    def number(value: int) -> bytes:
+        return b"\x04" + struct.pack("<i", value)
+
+    def string(value: str) -> bytes:
+        return b"\x07" + bytes([len(value)]) + value.encode("ascii")
+
+    attribute = b"".join(
+        [
+            b"\x0e\x0dATTRIB_CUSTOM\x0d\x06attrib",
+            pointer(-1) + number(-1),
+            pointer(-1) + pointer(-1) + pointer(face.index),
+            string("NEUTRON_Material_attrib_def") + number(1) + string(key),
+            b"\x11",
+        ]
+    )
+    index = struct.pack("<i", len(entities))
+    patched = (
+        data[: start + 7] + index + data[start + 11 : -len(_END)] + attribute + _END
+    )
+    check = a.parse_sab_model(patched, source_id="fixture").entities
+    added = check[check[face.index].raw.attributes.index]
+    if added.type_name != "ATTRIB_CUSTOM-attrib" or added.values[-1] != key:
+        raise ValueError("the appearance attribute did not read back")
+    return patched
+
 
 def blobs() -> dict[str, bytes]:
     """A 40 x 30 x 2 mm plate and a peg of radius 3 mm and height 10 mm."""
@@ -43,7 +107,7 @@ def blobs() -> dict[str, bytes]:
     peg = cq.Workplane("XY").circle(3).extrude(10).val()
     return {
         PLATE_BLOB: from_cadquery(plate).to_sab(history=True),
-        PEG_BLOB: from_cadquery(peg).to_sab(),
+        PEG_BLOB: painted_cap(from_cadquery(peg).to_sab(), CAP_KEY),
     }
 
 
@@ -52,6 +116,10 @@ def tray(d: Any, *, name: str = "Tray", link: bool = False) -> Any:
 
     Lengths are centimetres, as in a Fusion design. With ``link`` the root also
     places the root component of a linked design 5 cm above the plate.
+
+    The plate has an appearance of its own. The peg shows its material, with
+    another appearance on its top face, and the third peg has an appearance
+    applied to its occurrence.
     """
     s = d.Stream()
     children = [PEG_1, PEG_2, PEG_3] + ([LINK] if link else [])
@@ -94,13 +162,22 @@ def tray(d: Any, *, name: str = "Tray", link: bool = False) -> Any:
         PEG_MAP,
         d.body_map([(0, PEG_BODY)], PEG_BODIES, PEG_BLOB, snapshot=True),
     )
-    for entity, label, visible in [
-        (PLATE, "Plate", True),
-        (TOOL, "Tool", False),
-        (PEG_BODY, "Peg", None),
+    s.add(d.ASSET_MANAGER, d.MANAGER, b"\x00" * 4, name="ProteinAssetManager")
+    steel = d.material(STEEL, "Steel")
+    look = d.use(
+        STEEL_LOOK, library=d.MATERIAL_LIBRARY, name="Steel_physmat_aspects:Prism-1"
+    )
+    cap = [(CAP_KEY, d.use(CAP_PAINT, color=CAP_COLOUR))]
+    for entity, label, visible, paint in [
+        (PLATE, "Plate", True, {"appearance": d.use(PLATE_PAINT, color=PLATE_COLOUR)}),
+        (TOOL, "Tool", False, {}),
+        (PEG_BODY, "Peg", None, {"appearance": look, "faces": cap}),
     ]:
-        s.add(d.BODY, entity, d.body(entity, label, visible=visible))
+        record = d.body(entity, label, visible=visible, made_of=steel, **paint)
+        s.add(d.BODY, entity, record)
         s.add(d.SCENE, d.SCENE_OF[entity], b"\x00" * 4)
+    applied = d.path_appearance([PEG_3, PEG], d.use(PEG_PAINT), [PEG_3])
+    s.add(d.PATH_APPEARANCE, d.R_PAINT, applied)
     s.add(d.VISIBILITY, d.N_PLATE, d.visibility_node(PLATE))
     s.add(d.VISIBILITY, d.N_TOOL, d.visibility_node(TOOL))
     s.add(d.CONTEXT, d.CONTEXT_ID, b"\x00" * 4)
@@ -117,12 +194,18 @@ def main(argv: list[str]) -> int:
         return 2
     sys.path.insert(0, str(Path(argv[1]) / "tests"))
     from python import design_fixtures as d  # type: ignore[import-not-found]
-    from python.manifest_fixtures import LINKED, document  # type: ignore[import-not-found]
+    from python.manifest_fixtures import (  # type: ignore[import-not-found]
+        LINKED,
+        document,
+    )
     from python.package_fixtures import package  # type: ignore[import-not-found]
 
     geometry = [
         (f"Root[Active]/Breps.BlobParts/{name}", data) for name, data in blobs().items()
     ]
+    # Colours that the uses leave to the material library of the document.
+    materials = d.library({STEEL_LOOK: STEEL_COLOUR, PEG_PAINT: PEG_COLOUR})
+    geometry.append((d.LIBRARY_MEMBER, materials))
 
     def streams(stream: Any) -> dict[str, Any]:
         meta, bulk = stream.build()

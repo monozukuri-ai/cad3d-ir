@@ -39,14 +39,15 @@ wheels = [
 
 [[package]]
 name = "buildf3d"
-version = "0.2.0"
+version = "0.3.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/4a/7e/3fbcb651a2e8fcaa25628c5b931888ea2ef3b2e238291415f96f1141069f/buildf3d-0.2.0.tar.gz", hash = "sha256:79b897057d25563ca9d57a67595e6205fb7fed132738f50bdc1b24e83af9ffde", size = 163175, upload-time = "2026-12-03T13:21:33.375Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ad/d4/2d8b2e176e5a11fa4d72940b584e51c6c66a701b0ff23b7cf68e8446f5bb/buildf3d-0.3.0.tar.gz", hash = "sha256:36acd58e9bc10eef8e2fae270806d24718f4b9254589e9865979ec1e5acb71b4", size = 180000, upload-time = "2026-12-04T01:32:03.987Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/61/30/e7b8ed8b3a75c5076fe0e8c3d4ae7efed5c44ac5a7e654829bc3497b4f1a/buildf3d-0.2.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:3fb6d52501b2360927edc4e6a7b2c568ffad19e9ef6c0a38d2d0495b415d1c1d", size = 817541, upload-time = "2026-12-03T13:21:27.486Z" },
-    { url = "https://files.pythonhosted.org/packages/16/93/b07679d4dd8404a5667f8146c982149eb3206991f08635205a61f7c3a082/buildf3d-0.2.0-cp311-abi3-macosx_11_0_x86_64.whl", hash = "sha256:c967162bfec11bff4cdb32621491bd87822bd40bc76ab7a6a5560929ca5f715c", size = 879591, upload-time = "2026-12-03T13:21:28.865Z" },
-    { url = "https://files.pythonhosted.org/packages/be/a6/b23fdf2263d3782fb5ae8c2a32a415bd51c5363ff240345ff3732aec3bf7/buildf3d-0.2.0-cp311-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:37c3a654635db40f7d91b9202262ed20513728779561a140b5408bb3adb76f6f", size = 934314, upload-time = "2026-12-03T13:21:30.235Z" },
-    { url = "https://files.pythonhosted.org/packages/ce/f8/0c2d47c0d22ebf998374f352367076bfbb79e5bb29aad88c26100548d1fd/buildf3d-0.2.0-cp311-abi3-win_amd64.whl", hash = "sha256:bf32659a97150ebac3dd881340c181a13c73e8758be4070c04d68a727dfe59c5", size = 891347, upload-time = "2026-12-03T13:21:32.001Z" },
+    { url = "https://files.pythonhosted.org/packages/e5/63/2823666ccd8534dc57be47a3eee2c035362779b4734f405e318e8c3e4997/buildf3d-0.3.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:c40e6e666ea21ead9d2865414618693b0805cec17745a953ac510b2582a8f29a", size = 866639, upload-time = "2026-12-04T01:31:57.452Z" },
+    { url = "https://files.pythonhosted.org/packages/71/c0/23759fbcea93ac12030ed836f7a7c5296ed68566aefc686779252864a5ab/buildf3d-0.3.0-cp311-abi3-macosx_11_0_x86_64.whl", hash = "sha256:bc581e4c05b7541878948ec9e789a4eea115d3d5b703dfff8fd6292fd45b12bf", size = 929389, upload-time = "2026-12-04T01:31:58.811Z" },
+    { url = "https://files.pythonhosted.org/packages/24/57/d21899dc98d548bfc80940187afa99386c813ffc29b77a862e856ccaed7d/buildf3d-0.3.0-cp311-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:9d54d1317d0107fb0a2f6fcc68647cbfd792f128c3bb8f9a811379d240d50b6c", size = 919793, upload-time = "2026-12-04T01:32:00.147Z" },
+    { url = "https://files.pythonhosted.org/packages/1c/85/203b720fb41428f0c9102bf359d23718057d21c58d72cb8d4c5832639367/buildf3d-0.3.0-cp311-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:531d1e7cbeb81cad8aadaf15970a5406e7433a9e679ee00ed52421cf8729cf37", size = 989281, upload-time = "2026-12-04T01:32:01.492Z" },
+    { url = "https://files.pythonhosted.org/packages/4f/43/8d23d186d12e6fa1d580d4b8ca82699f0b3397435bb98be05dad672c3ee3/buildf3d-0.3.0-cp311-abi3-win_amd64.whl", hash = "sha256:d53b2e5916a40fb835d6977f4b6c465e886fd605f3ae3e156f20b47aaee40a19", size = 948639, upload-time = "2026-12-04T01:32:02.749Z" },
 ]
 
 [[package]]
@@ -107,7 +108,7 @@ dev = [
 
 [[package]]
 name = "cad3d-ir-fusion"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "packages/cad3d-ir-fusion" }
 dependencies = [
     { name = "buildf3d", marker = "python_full_version >= '3.11'" },
@@ -125,10 +126,10 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "buildf3d", marker = "python_full_version >= '3.11'", specifier = ">=0.2,<0.3" },
+    { name = "buildf3d", marker = "python_full_version >= '3.11'", specifier = ">=0.3,<0.4" },
     { name = "cad3d-ir", editable = "." },
     { name = "cad3d-ir-step", editable = "packages/cad3d-ir-step" },
-    { name = "cq-acis", extras = ["occt"], marker = "python_full_version >= '3.11'", specifier = ">=0.4.4,<0.5" },
+    { name = "cq-acis", extras = ["occt"], marker = "python_full_version >= '3.11'", specifier = ">=0.4.5,<0.5" },
 ]
 
 [package.metadata.requires-dev]
@@ -476,15 +477,15 @@ toml = [
 
 [[package]]
 name = "cq-acis"
-version = "0.4.4"
+version = "0.4.5"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/06/4c/3d20f550c35d9de4e6d1169ae2699437444c916ec4a1f8302da656fb4dde/cq_acis-0.4.4.tar.gz", hash = "sha256:64c919db8a113bbf8e7f7fdc04c706a225564e79722f23a82a06c7a7c6c749c4", size = 171243, upload-time = "2026-12-03T14:52:10.304Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/95/4a/5fd0c9aca3864996727f0903e787639c6d764e8b7619f242a30cd9384360/cq_acis-0.4.5.tar.gz", hash = "sha256:1aea5fd7c84eedfb9e0f87776d95f459ecf7e0e432559e66e86649a903498395", size = 173493, upload-time = "2026-12-04T00:25:06.967Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f8/a4/31e2ed890c7c029e325e79ee80461b16c7b38df03e32d15dde5358d1686e/cq_acis-0.4.4-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:9325a07b8aa578ab20160effd54a773cfe83b1d645432b1c29411241bcd204d0", size = 557289, upload-time = "2026-12-03T14:52:03.131Z" },
-    { url = "https://files.pythonhosted.org/packages/a9/13/d497622d0d12ae1db5d7ab3b713cccadfb304e51627a685c0598887cb836/cq_acis-0.4.4-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:923d3ef3197dd2f70788101be05fb496dc482b21286ecf8aee5618daef7b5d66", size = 552254, upload-time = "2026-12-03T14:52:04.432Z" },
-    { url = "https://files.pythonhosted.org/packages/c6/69/7133d6312ea5244b7d2697cb24a218d4ed88020e615612b96050c28f9193/cq_acis-0.4.4-cp310-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:d5e57792749037643a31c25294270d7d6947d7d0ba584a324c3f340b23a6b67a", size = 564702, upload-time = "2026-12-03T14:52:05.914Z" },
-    { url = "https://files.pythonhosted.org/packages/a2/e5/c48ed05e3454a208075ed0c66185d9fd5b7c1b7ad225106187dbd786a45d/cq_acis-0.4.4-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:358221cb18c07f316f4b5ec29d3f29f9058b0f8b2eaa224e84298f1219093aae", size = 592617, upload-time = "2026-12-03T14:52:07.401Z" },
-    { url = "https://files.pythonhosted.org/packages/c5/22/3bf9705be757a5636c92d40918ba7c7df965af5714a084f605360b500550/cq_acis-0.4.4-cp310-abi3-win_amd64.whl", hash = "sha256:0d51ccb859e215a7b8f4fffb86547bb2994b606af568a6664225b1beff80988b", size = 509131, upload-time = "2026-12-03T14:52:08.85Z" },
+    { url = "https://files.pythonhosted.org/packages/21/30/431743bc1ac8c4de2144a03c861376e1f4cd29ddd1ba6ae7b9a42b9697a3/cq_acis-0.4.5-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:841fc3ab06b567995c7a3f161b202026e327ed375bcca2b7550477397a78e1a8", size = 558997, upload-time = "2026-12-04T00:24:59.429Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/0d/329999c3544a0f60b8e4149b59e5c5a3cfa6b057b510828a598152aafd0b/cq_acis-0.4.5-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:debb8989ebb73483e244caf8d0c6bab0940e52f1f4e6f1a4fc40f924253c36b7", size = 553772, upload-time = "2026-12-04T00:25:01.106Z" },
+    { url = "https://files.pythonhosted.org/packages/f8/cf/0b9bbcbfaf0b63e91a8f27dfcdcaa61e835cda00d377bec6104c0697d450/cq_acis-0.4.5-cp310-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:cbd05f651c5d6b522b4227ec8809dc9fa2cb9578973b1ba32b1df7eb6430f858", size = 566333, upload-time = "2026-12-04T00:25:02.496Z" },
+    { url = "https://files.pythonhosted.org/packages/f1/48/c25e6d7855e143d742c74be7fcd67b63380c2155fc13f7cb6108eb5c0658/cq_acis-0.4.5-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:1d22e0cedf46fe0a30fbd7eedb8157efe4ad58b17a28a4f2b2e33f34708ce048", size = 594290, upload-time = "2026-12-04T00:25:04.123Z" },
+    { url = "https://files.pythonhosted.org/packages/2b/df/e9e549c7c4464b0766704832fba5ff1ee966f546983cb532df100f7ebc36/cq_acis-0.4.5-cp310-abi3-win_amd64.whl", hash = "sha256:53ffef584e0423368adbb9a9c4b0fa2ee1a37d89ecd758a4c1962c488ad665e5", size = 510774, upload-time = "2026-12-04T00:25:05.68Z" },
 ]
 
 [package.optional-dependencies]
