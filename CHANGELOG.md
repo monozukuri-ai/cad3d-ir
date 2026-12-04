@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### cad3d-ir-fusion 0.1.2
+
+- Canvases of a design, the images it places on a plane of a component (the
+  artwork on the two sides of a board, a reference picture), are kept as
+  pictures. The image files are resources of the package
+  (`properties.role == "picture-image"`) and `metadata.pictures` lists each
+  place a shown component puts one: its name, its resource, the occurrence
+  IDs from the root design, the four corners in millimetres and the opacity.
+  `FUSION_CANVASES_SHOWN` counts them; `FUSION_CANVAS_SKIPPED` names the
+  images that the file does not hold, that are neither PNG nor JPEG, or that
+  are too large.
+- New module `cad3d_ir_fusion.pictures`. `show_pictures` returns the
+  visualization GLB with each picture as a rectangle that carries the image
+  as an unlit texture, 0.01 mm in front of its plane, for display. The GLB of
+  the package, the BREP resources and `export_step` hold the bodies only, as
+  before.
+- Whether a canvas is hidden is not read: a canvas of a shown component is
+  listed.
+- `FusionSource.canvases`, `Instance.canvases` and `CanvasRecord`;
+  `statistics` gains `canvases`, `canvases_skipped` and `pictures`.
+- Needs `buildf3d>=0.4` (canvases). New test designs `board.f3d` and
+  `rack.f3z`.
+
 ### cad3d-ir-fusion 0.1.1
 
 - Colours follow the appearances of the design. A placed body takes the

@@ -13,6 +13,7 @@ from cad3d_ir_fusion.importer import (
     SIGNATURE,
     SOURCE_FORMATS,
     BodyRecord,
+    CanvasRecord,
     Classification,
     FusionImporter,
     FusionSource,
@@ -28,6 +29,12 @@ from cad3d_ir_fusion.importer import (
     placements,
     read_source,
 )
+from cad3d_ir_fusion.pictures import (
+    Picture,
+    add_pictures,
+    package_pictures,
+    show_pictures,
+)
 
 __version__ = ADAPTER_VERSION
 
@@ -37,6 +44,7 @@ __all__ = [
     "SIGNATURE",
     "SOURCE_FORMATS",
     "BodyRecord",
+    "CanvasRecord",
     "Classification",
     "FusionExportError",
     "FusionImportError",
@@ -45,10 +53,12 @@ __all__ = [
     "FusionSource",
     "FusionStepResult",
     "Instance",
+    "Picture",
     "Placement",
     "PreviewImage",
     "UnsupportedIRVersionError",
     "__version__",
+    "add_pictures",
     "buildf3d_version",
     "classify",
     "cq_acis_version",
@@ -56,6 +66,8 @@ __all__ = [
     "instances",
     "is_zip_archive",
     "map_source",
+    "package_pictures",
     "placements",
     "read_source",
+    "show_pictures",
 ]

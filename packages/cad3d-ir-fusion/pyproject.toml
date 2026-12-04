@@ -1,6 +1,6 @@
 [project]
 name = "cad3d-ir-fusion"
-version = "0.1.1"
+version = "0.1.2"
 description = "Autodesk Fusion design (F3D / F3Z) importer for cad3d-ir through buildf3d and cq-acis"
 readme = "README.md"
 license = "MIT"
@@ -35,10 +35,10 @@ dependencies = [
     "cad3d-ir>=0.3,<0.4",
     # 0.4.3 holds the shared glTF helpers (cad3d_ir_step.shapes)
     "cad3d-ir-step>=0.4.3,<0.5",
-    # 0.3: the appearances of bodies, occurrences and faces (colours).
+    # 0.4: the canvases of a design (pictures), besides the appearances.
     # buildf3d and cq-acis need Python 3.11 or later; on Python 3.10 this
     # package installs without them and reading raises FusionImportError.
-    "buildf3d>=0.3,<0.4; python_version >= '3.11'",
+    "buildf3d>=0.4,<0.5; python_version >= '3.11'",
     # The OCCT extra only: shapes without CadQuery. 0.4.5 names the stored
     # face of each converted face (the colours of single faces need it).
     "cq-acis[occt]>=0.4.5,<0.5; python_version >= '3.11'",

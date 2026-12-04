@@ -13,7 +13,12 @@ Colours follow the appearances of the design. A placed body takes the
 appearance applied to the body, else the one applied to the nearest
 occurrence above it, else the one of its physical material; buildf3d resolves
 that order. Faces with an appearance of their own keep it. Only the colour of
-an appearance is read: textures and transparency are not.
+an appearance is read: its texture and transparency are not.
+
+Canvases, the images a design places on a plane of a component (the artwork on
+the two sides of a board, a reference picture), are shown as pictures of the
+visualization; see :mod:`cad3d_ir_fusion.pictures`. They are not geometry and
+are not part of the B-rep or of a STEP export.
 """
 
 from __future__ import annotations
@@ -74,8 +79,10 @@ from cad3d_ir_fusion.errors import (
     UnsupportedIRVersionError,
 )
 
+from .pictures import ImageInfo, image_info, image_problem
+
 ADAPTER_NAME = "cad3d-ir-fusion"
-ADAPTER_VERSION = "0.1.1"
+ADAPTER_VERSION = "0.1.2"
 SOURCE_FORMATS = ("f3d", "f3z")
 BREP_MEDIA_TYPE = "application/vnd.opencascade.brep"
 BREP_ENCODING = "occt-brep-ascii-v1"
@@ -93,6 +100,10 @@ _MAX_PREVIEW_PIXELS = 50_000_000
 _PLACEHOLDER_NAMES = frozenset({"", "(unsaved)"})
 
 BodyKey = tuple[str, int]
+CanvasKey = tuple[str, int]
+Vec3 = tuple[float, float, float]
+#: The images of the canvases of one design, together.
+MAX_PICTURE_BYTES = 64 * 1024 * 1024
 
 
 def _version(distribution: str) -> str:
@@ -302,6 +313,24 @@ class BodyRecord:
 
 
 @dataclass(slots=True)
+class CanvasRecord:
+    """One canvas of a design: an image on a plane of its component."""
+
+    document_id: str
+    canvas_id: int
+    name: str
+    #: Lower left, lower right, upper left and upper right corner in the frame
+    #: of the component (millimetres).
+    corners: tuple[Vec3, Vec3, Vec3, Vec3]
+    opacity: float
+    image_name: str | None
+    image: bytes | None = None
+    info: ImageInfo | None = None
+    #: Why the canvas is not shown, when it is not.
+    reason: str | None = None
+
+
+@dataclass(slots=True)
 class FusionSource:
     """One Fusion archive as buildf3d reads it and cq-acis converts its bodies."""
 
@@ -316,6 +345,8 @@ class FusionSource:
     thumbnail: PreviewImage | None
     read_seconds: float
     convert_seconds: float
+    #: Canvases that a shown component places, by document and canvas ID.
+    canvases: dict[CanvasKey, CanvasRecord] = field(default_factory=dict)
 
     @property
     def kind(self) -> str | None:
@@ -564,9 +595,16 @@ def read_source(
     thumbnail = None if archive is None else _thumbnail(kit, archive)
 
     bodies: dict[BodyKey, BodyRecord] = {}
+    canvases: dict[CanvasKey, CanvasRecord] = {}
     kernel_missing = False
     convert_seconds = 0.0
     if assembly is not None:
+        try:
+            canvases = _canvases(archive, assembly)
+        except (kit.FusionError, AttributeError, KeyError, OSError, ValueError):
+            # Pictures are an extra of the visualization; the design is read
+            # without them.
+            canvases = {}
         started = time.perf_counter()
         if convert:
             try:
@@ -589,7 +627,72 @@ def read_source(
         thumbnail=thumbnail,
         read_seconds=read_seconds,
         convert_seconds=convert_seconds,
+        canvases=canvases,
     )
+
+
+def _canvases(archive: Any, assembly: Any) -> dict[CanvasKey, CanvasRecord]:
+    """The canvases that a shown component places, with their images."""
+    # buildf3d before 0.4 does not read canvases.
+    uses = getattr(assembly, "canvas_uses", None) or []
+    wanted = {(use.document_id, use.canvas_id) for use in uses if use.visible}
+    if not wanted:
+        return {}
+    package = str(archive.kind) == "f3z"
+    owners: dict[str, Any] = {}
+    records: dict[CanvasKey, CanvasRecord] = {}
+    total = 0
+    for document in assembly.documents:
+        for canvas in document.design.canvases:
+            key = (document.id, canvas.id)
+            if key not in wanted:
+                continue
+            origin, u_axis, v_axis = canvas.origin, canvas.u_axis, canvas.v_axis
+            corners = tuple(
+                tuple(
+                    SOURCE_TO_TARGET * (origin[i] + s * u_axis[i] + t * v_axis[i])
+                    for i in range(3)
+                )
+                for s, t in canvas.corners
+            )
+            record = CanvasRecord(
+                document_id=document.id,
+                canvas_id=canvas.id,
+                name=canvas.name,
+                corners=corners,  # type: ignore[arg-type]
+                opacity=float(canvas.opacity),
+                image_name=canvas.image,
+            )
+            records[key] = record
+            if canvas.image_member is None:
+                record.reason = "the design does not hold the image file"
+                continue
+            try:
+                owner = owners.get(document.id)
+                if owner is None:
+                    owner = (
+                        archive.open_document(document.id, strict=False)
+                        if package
+                        else archive
+                    )
+                    owners[document.id] = owner
+                data = owner.read_member(canvas.image_member)
+            except Exception as exc:  # noqa: BLE001 - one image fails, the design stays
+                record.reason = _short(f"{type(exc).__name__}: {exc}")
+                continue
+            info = image_info(data)
+            problem = image_problem(data, info)
+            if problem is None and total + len(data) > MAX_PICTURE_BYTES:
+                problem = (
+                    "the images of the design are larger than "
+                    f"{MAX_PICTURE_BYTES // (1024 * 1024)} MB together"
+                )
+            if problem is not None:
+                record.reason = problem
+                continue
+            total += len(data)
+            record.image, record.info = data, info
+    return records
 
 
 # -- classification -----------------------------------------------------------------
@@ -674,6 +777,8 @@ class Instance:
     #: Linear colour of each entry of ``bodies`` at this place, or ``None``.
     colours: list[Rgba | None] = field(default_factory=list)
     hidden_bodies: int = 0
+    #: Canvases of the component, when the instance is shown.
+    canvases: list[CanvasKey] = field(default_factory=list)
 
 
 def instances(source: FusionSource) -> list[Instance]:
@@ -714,6 +819,9 @@ def instances(source: FusionSource) -> list[Instance]:
             node.colours.append(linear_colour(getattr(use, "color", None)))
         elif node.shown:
             node.hidden_bodies += 1
+    for use in getattr(assembly, "canvas_uses", None) or []:
+        if use.visible:
+            result[use.instance].canvases.append((use.document_id, use.canvas_id))
     return result
 
 
@@ -839,6 +947,7 @@ def map_source(
     classification = classify(source)
     converted = classification.converted
     sheets = classification.with_status("sheet")
+    skipped_canvases = [c for c in source.canvases.values() if c.reason is not None]
     unsupported = classification.with_status("unsupported")
     failed = classification.with_status("failed")
     missing = classification.with_status("missing")
@@ -1254,6 +1363,62 @@ def map_source(
                 source=source_ref,
             )
         )
+    # Canvases: the image files are resources of the package, and each place
+    # a shown component puts one is listed in the metadata. The visualization
+    # GLB stays geometry only; cad3d_ir_fusion.pictures adds them for display.
+    picture_resource: dict[CanvasKey, str] = {}
+    pictures: list[dict[str, Any]] = []
+    if glb_result is not None:
+        # An occurrence ID repeats under every use of its parent product, so a
+        # place is the chain of occurrence IDs from the root design.
+        chain_of: dict[int, list[str]] = {}
+        for node in shown:
+            chain = (
+                []
+                if node.parent is None
+                else [*chain_of[node.parent], occurrence_of[node.index]]
+            )
+            chain_of[node.index] = chain
+            for canvas_key in node.canvases:
+                record = source.canvases.get(canvas_key)
+                if record is None or record.image is None or record.info is None:
+                    continue
+                resource_id = picture_resource.get(canvas_key)
+                if resource_id is None:
+                    number = len(picture_resource)
+                    suffix = "png" if record.info.media_type == "image/png" else "jpg"
+                    picture_record = resources.write_chunks(
+                        id=f"resource-picture-{number}-{key}",
+                        name=f"{record.name.strip() or 'canvas'} image",
+                        uri=f"pictures/{name_slug}-{number}-{key}.{suffix}",
+                        chunks=_iter_bytes(record.image),
+                        media_type=record.info.media_type,
+                        encoding=suffix,
+                        source=SourceRef(
+                            document_id=source_id,
+                            source_kind="fusion-canvas",
+                            source_id=str(record.canvas_id),
+                        ),
+                        properties={
+                            "role": "picture-image",
+                            "width": record.info.width,
+                            "height": record.info.height,
+                            "alpha": record.info.alpha,
+                        },
+                    )
+                    resource_records.append(picture_record)
+                    resource_id = picture_record.id
+                    picture_resource[canvas_key] = resource_id
+                pictures.append(
+                    {
+                        "name": record.name.strip() or "canvas",
+                        "resource_id": resource_id,
+                        "occurrence_path": chain,
+                        "corners": [list(corner) for corner in record.corners],
+                        "opacity": record.opacity,
+                    }
+                )
+    pictures_placed = len(pictures)
     if converted and options.include_brep:
         for position, body in enumerate(converted):
             body_key = (body.document_id, body.body_id)
@@ -1441,6 +1606,44 @@ def map_source(
                 },
             )
         )
+        if pictures_placed:
+            diagnostics.append(
+                _diagnostic(
+                    "FUSION_CANVASES_SHOWN",
+                    "info",
+                    "preserved",
+                    (
+                        f"{pictures_placed} canvas "
+                        f"image{'' if pictures_placed == 1 else 's'} of the design "
+                        "(pictures placed on a plane) are shown in the "
+                        "visualization. They are not geometry and are left out "
+                        "of the B-rep."
+                    ),
+                    source_id,
+                    {"canvases": len(source.canvases), "pictures": pictures_placed},
+                )
+            )
+        if skipped_canvases:
+            reasons = Counter(str(canvas.reason) for canvas in skipped_canvases)
+            diagnostics.append(
+                _diagnostic(
+                    "FUSION_CANVAS_SKIPPED",
+                    "warning",
+                    "skipped",
+                    (
+                        f"{len(skipped_canvases)} canvas "
+                        f"image{'' if len(skipped_canvases) == 1 else 's'} of the "
+                        "design could not be shown: "
+                        + "; ".join(
+                            f"{reason} ({count})"
+                            for reason, count in reasons.most_common(3)
+                        )
+                        + "."
+                    ),
+                    source_id,
+                    {"canvases": len(skipped_canvases), "reasons": dict(reasons)},
+                )
+            )
         if coloured_placements or coloured_faces:
             diagnostics.append(
                 _diagnostic(
@@ -1452,7 +1655,7 @@ def map_source(
                         f"{coloured_placements} of {body_placements} placed bodies "
                         f"and {coloured_faces} single "
                         f"face{'' if coloured_faces == 1 else 's'} carry a colour. "
-                        "Textures and transparency are not read."
+                        "Textures and transparency of appearances are not read."
                     ),
                     source_id,
                     {
@@ -1661,6 +1864,8 @@ def map_source(
         resource_records.append(preview_record)
         preview_length = len(thumbnail.data)
         metadata["preview_resource_id"] = preview_record.id
+    if pictures:
+        metadata["pictures"] = pictures
     source_documents = [
         SourceDocument(
             id=source_id,
@@ -1756,6 +1961,9 @@ def map_source(
         "visualization_byte_length": 0
         if glb_result is None
         else len(glb_result.payload),
+        "canvases": len(source.canvases),
+        "canvases_skipped": len(skipped_canvases),
+        "pictures": pictures_placed,
         "preview_byte_length": preview_length,
         "linear_deflection_mm": linear_deflection,
         "read_seconds": round(source.read_seconds, 3),

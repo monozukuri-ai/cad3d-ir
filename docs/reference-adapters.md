@@ -201,6 +201,16 @@ package (`.f3z`) to the IR through
   from the other placements of its body has a mesh of its own. Textures,
   transparency and other material properties are not read; when no colour is
   read the bodies use the default colour (`FUSION_APPEARANCE_NOT_READ`).
+- Canvases, the images a design places on a plane of a component (the
+  artwork on the two sides of a board, a reference picture), are not
+  geometry. Each image is a `picture-image` resource and `metadata.pictures`
+  lists the places: the occurrence IDs from the root design, the four corners
+  in the frame of the component and the opacity (`FUSION_CANVASES_SHOWN`,
+  `FUSION_CANVAS_SKIPPED`). The visualization GLB holds the bodies only, so a
+  consumer of the meshes never meets a picture;
+  `cad3d_ir_fusion.pictures.show_pictures` returns a copy with each picture
+  as a rectangle that carries the image as an unlit texture, for display.
+  Whether a canvas is hidden is not read.
 - Bodies that do not convert stay out of the package and are counted by
   outcome: geometry the converter does not build (`FUSION_BODY_UNSUPPORTED`),
   faces that do not close a volume (`FUSION_BODY_SHEET`), failures

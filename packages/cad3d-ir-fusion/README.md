@@ -19,12 +19,29 @@ appearance of its own keeps it. The GLB and the STEP file carry these colours
 or a face: a placement that an occurrence appearance colours differently from
 the other placements of its body is written as a shape of its own.
 
+Canvases, the images a design places on a plane of a component (the artwork
+on the two sides of a board, a reference picture), are kept as pictures: the
+image files are resources of the package and `metadata.pictures` lists where
+they lie (`FUSION_CANVASES_SHOWN`). They are not geometry. The GLB of the
+package, the BREP resources and the STEP file hold the bodies only;
+`cad3d_ir_fusion.pictures.show_pictures` returns the GLB with the pictures
+for display:
+
+```python
+from cad3d_ir_fusion import show_pictures
+
+glb = read(package.visualizations[0].resource_id)
+shown, count = show_pictures(glb, package, read)  # read(resource_id) -> bytes
+```
+
 What the adapter does not do:
 
 - It reads the bodies the design stores for its current state. Nothing is
   recomputed from the timeline.
 - Of an appearance it reads the colour only: no textures, no transparency and
   no other material properties.
+- Whether a canvas is hidden is not read: a canvas of a shown component is
+  listed.
 - Hidden occurrences and hidden bodies are left out of the visualization
   (`FUSION_HIDDEN`). A hidden occurrence stays in the package with
   `visible: false`.
@@ -94,6 +111,15 @@ can feed both `map_source` and `export_step`.
 - The preview image the design stores, when it has one, as a resource with
   `properties.role == "preview-image"`; `metadata.preview_resource_id` names
   it. It is written even when no body converts, so a caller can show it.
+- The image of each canvas that a shown component places, as a resource with
+  `properties.role == "picture-image"` (PNG or JPEG, with `width`, `height`
+  and `alpha`). `metadata.pictures` lists each place: `name`, `resource_id`,
+  `occurrence_path` (the occurrence IDs from the root design to the
+  component, empty for the root component), `corners` (lower left, lower
+  right, upper left and upper right corner of the image in the frame of the
+  component, millimetres) and `opacity`. `show_pictures` adds them to a copy
+  of the GLB as nodes with `extras.picture`, each a rectangle with the image
+  as an unlit texture, 0.01 mm in front of its plane.
 - For an F3Z, one `SourceDocument` for the package and one per design in it
   that is placed.
 
@@ -105,6 +131,8 @@ can feed both `map_source` and `export_step`.
 | `FUSION_EXACT_BREP` | Geometry is the B-Rep the design stores, converted to OCCT (info) |
 | `FUSION_APPEARANCE_COLOURS` | Bodies and faces carry the colour of their appearance, with counts (info) |
 | `FUSION_APPEARANCE_NOT_READ` | No appearance colour was read; default colour (info) |
+| `FUSION_CANVASES_SHOWN` | Canvas images are listed as pictures of the visualization, with counts (info) |
+| `FUSION_CANVAS_SKIPPED` | Canvas images that are missing, of another kind or too large, with reasons |
 | `FUSION_HIDDEN` | Hidden occurrences and bodies are left out of the visualization (info) |
 | `FUSION_APPROXIMATED_GEOMETRY` | Stored B-spline fits stand in for procedural curves and surfaces (info) |
 | `FUSION_BODY_SHEET` | Bodies whose faces do not close a volume are left out (info) |
@@ -127,7 +155,8 @@ occurrences, body counts by outcome (`bodies_converted`, `bodies_open_shell`,
 `bodies_unsupported`, `bodies_failed`, `bodies_missing`), the reasons by
 converter code, the counts of approximated curves and surfaces with the
 largest fit tolerance, the coloured placements and faces
-(`coloured_placements` of `body_placements`, `coloured_faces`), triangle
+(`coloured_placements` of `body_placements`, `coloured_faces`), the canvases
+(`canvases`, `canvases_skipped`, and `pictures` for the places listed), triangle
 counts and the read and conversion times, so a caller can show what was and
 was not read.
 
