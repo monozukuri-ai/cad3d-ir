@@ -65,6 +65,15 @@ def _parser() -> argparse.ArgumentParser:
         help="edrawings-kit limit profile (default: service)",
     )
     parser.add_argument(
+        "--scale-mm-per-unit",
+        type=float,
+        metavar="MM",
+        help=(
+            "millimetres per stream unit, for an HSF stream taken out of another "
+            "container that states it (default: the stream's model_units, else metres)"
+        ),
+    )
+    parser.add_argument(
         "--strict",
         action="store_true",
         help="fail when the document has neither 3D bodies nor a preview image",
@@ -98,6 +107,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             display_state=args.display_state,
             include_hidden=args.include_hidden,
             limit_profile=args.limits,
+            scale_mm_per_unit=args.scale_mm_per_unit,
         )
         result = importer.import_file(
             args.source,

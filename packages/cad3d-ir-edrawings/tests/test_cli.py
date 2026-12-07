@@ -30,6 +30,23 @@ def test_cli_writes_manifest_resources_and_diagnostics(
     assert load_manifest(output / "manifest.json").visualizations == []
 
 
+def test_cli_takes_the_scale_of_a_stream_from_another_container(
+    tmp_path: Path, capsys
+) -> None:
+    stream = tmp_path / "section.w3d"
+    stream.write_bytes(model_hsf(units=None))
+    output = tmp_path / "package"
+    diagnostics = tmp_path / "diagnostics.json"
+    arguments = [str(stream), str(output), "--diagnostics", str(diagnostics)]
+    assert main([*arguments, "--scale-mm-per-unit", "10"]) == 0
+    report = json.loads(diagnostics.read_text(encoding="utf-8"))
+    assert report["statistics"]["scale_mm_per_unit"] == 10.0
+    assert report["statistics"]["scale_source"] == "option"
+    capsys.readouterr()
+    assert main([*arguments, "--overwrite", "--scale-mm-per-unit", "0"]) == 1
+    assert "scale_mm_per_unit" in capsys.readouterr().err
+
+
 def test_cli_reports_failures(tmp_path: Path, capsys) -> None:
     drawing = tmp_path / "sheet.edrw"
     drawing.write_bytes(model_hsf())

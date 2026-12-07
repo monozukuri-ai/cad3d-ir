@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### cad3d-ir-edrawings 0.3.4
+
+- `EdrawingsImporter(scale_mm_per_unit=...)` and the same argument of
+  `read_source` state how many millimetres one unit of the stream is. It is
+  for an HSF stream taken out of another container that gives the scale, such
+  as the W3D graphics of a DWF 3D section (the units of the section times the
+  scale of the resource's transform): such a stream carries no `model_units`
+  and is not in metres. The argument replaces both the stream's `model_units`
+  and the metre default, and must be a positive finite number. Reading a W3D
+  stream itself needs edrawings-kit 0.2.10 or later; the requirement of the
+  package is unchanged.
+- `statistics["scale_source"]` and `metadata["edrawings"]["scale_source"]`
+  say where the scale comes from: `option`, `model_units` or `default`.
+- The command line takes `--scale-mm-per-unit`.
+- eDrawings files import as before; apart from `scale_source` and the adapter
+  version the package and the GLB are unchanged.
+
 ### cad3d-ir-fusion 0.1.2
 
 - Canvases of a design, the images it places on a plane of a component (the

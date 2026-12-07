@@ -99,6 +99,7 @@ def test_part_import_groups_shared_bodies_into_products(
     assert package.units.length_unit == "mm"
     assert package.metadata["adapter"] == "cad3d-ir-edrawings"
     assert package.metadata["edrawings"]["scale_mm_per_unit"] == 1.0
+    assert package.metadata["edrawings"]["scale_source"] == "model_units"
     assert package.metadata["edrawings"]["placement"] == "estimated"
     [source] = package.source_documents
     assert source.format == "edrawings"
@@ -194,6 +195,43 @@ def test_metres_are_assumed_without_model_units(tmp_path: Path) -> None:
     assert visualization.bounds.max == pytest.approx((31000.0, 3000.0, 4000.0))
     pins = [o for o in result.package.occurrences if o.name.startswith("pin")]
     assert sorted(o.transform.matrix[0][3] for o in pins) == [10000.0, 30000.0]
+    assert result.statistics["scale_source"] == "default"
+
+
+def test_scale_stated_by_the_caller_replaces_the_stream_unit(tmp_path: Path) -> None:
+    # A stream taken out of another container does not say what its unit is;
+    # the container does. Here one unit is a centimetre.
+    path = tmp_path / "section.w3d"
+    path.write_bytes(model_hsf(units=None))
+    result = _import(path, tmp_path / "out", scale_mm_per_unit=10)
+    assert result.statistics["model_units"] is None
+    assert result.statistics["scale_mm_per_unit"] == 10.0
+    assert result.statistics["scale_source"] == "option"
+    assert result.package.metadata["edrawings"]["scale_source"] == "option"
+    [visualization] = result.package.visualizations
+    assert visualization.bounds is not None
+    assert visualization.bounds.max == pytest.approx((310.0, 30.0, 40.0))
+    pins = [o for o in result.package.occurrences if o.name.startswith("pin")]
+    assert sorted(o.transform.matrix[0][3] for o in pins) == [100.0, 300.0]
+    # Neither .eprt nor .easm: the kind follows from what is placed.
+    assert result.package.product_definitions[0].kind == "assembly"
+    validate_package(result.package, resource_root=tmp_path / "out")
+
+    # It replaces the stream's own model_units as well.
+    stated = tmp_path / "inches.eprt"
+    stated.write_bytes(model_hsf(units=25.4))
+    result = _import(stated, tmp_path / "stated", scale_mm_per_unit=2.0)
+    assert result.statistics["model_units"] == 25.4
+    assert result.statistics["scale_mm_per_unit"] == 2.0
+    assert result.statistics["scale_source"] == "option"
+    [visualization] = result.package.visualizations
+    assert visualization.bounds.max == pytest.approx((62.0, 6.0, 8.0))
+
+
+@pytest.mark.parametrize("scale", [0, -1.0, float("nan"), float("inf"), True, "10"])
+def test_scale_stated_by_the_caller_must_be_a_positive_number(scale) -> None:
+    with pytest.raises(ValueError, match="scale_mm_per_unit"):
+        EdrawingsImporter(scale_mm_per_unit=scale)
 
 
 def test_container_with_preview_is_an_assembly_with_preview_resource(

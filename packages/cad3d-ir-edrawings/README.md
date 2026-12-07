@@ -63,6 +63,14 @@ the GLB converts millimetres and Z-up to glTF conventions exactly as the STEP
 adapter does, so an eDrawings file and the STEP exported from the same model
 land in the same place.
 
+An HSF stream taken out of another container, such as the W3D graphics of a DWF
+3D section, imports the same way (edrawings-kit reads W3D streams from 0.2.10)
+but does not say what its unit is: the container does (the section's descriptor
+gives the units and the transform of the graphics). Pass that as
+`scale_mm_per_unit` and it replaces both the stream's `model_units` and the
+metre default; `statistics["scale_source"]` says which of the three (`option`,
+`model_units`, `default`) was used.
+
 ## What the package contains
 
 - one `SourceDocument` (`format="edrawings"`, `version` = the writer string such
@@ -119,7 +127,7 @@ apply: the mesh is the one eDrawings saved.
 
 `EdrawingsImporter(accept_drawings=False, include_preview=True,
 configuration=None, display_state=None, include_hidden=False,
-limit_profile="service", limits=None)`:
+limit_profile="service", limits=None, scale_mm_per_unit=None)`:
 
 - `accept_drawings=True` reads the 3D bodies stored with `.edrw` drawings; the
   2D sheets are not read (`EDRAWINGS_DRAWING_SHEETS_IGNORED`). By default
@@ -136,6 +144,9 @@ limit_profile="service", limits=None)`:
   holds more than the kit's default 20,000 elements); `desktop` allows larger
   inputs. `limits` passes an explicit `edrawings_kit.Limits`. Exceeding a limit
   raises `EdrawingsLimitError`.
+- `scale_mm_per_unit` is the number of millimetres in one unit of the stream,
+  for a stream whose container states it (see *Units and axes*). It must be a
+  positive finite number. Leave it out for eDrawings files.
 
 ## Diagnostics
 

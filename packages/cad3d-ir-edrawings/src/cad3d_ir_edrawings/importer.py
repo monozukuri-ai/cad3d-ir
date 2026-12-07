@@ -18,11 +18,18 @@ stored segment tree, modelling matrices, includes and repeat instances, which
 eDrawings' own arrangement is not guaranteed to match. Coordinates keep the
 model's axes; the ``model_units`` option (millimetres per unit) scales them,
 and SOLIDWORKS-written files, which omit it, are read as metres.
+
+An HSF stream taken out of another container imports the same way. Such a
+stream does not say what its unit is; the container does (the descriptor of a
+DWF 3D section gives the units and the scale of its graphics), so the caller
+passes ``scale_mm_per_unit`` and the adapter uses it in place of the stream's
+own ``model_units`` and of the metre default.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import math
 import re
 import struct
 from collections import Counter
@@ -77,7 +84,7 @@ from cad3d_ir_edrawings.errors import (
 from cad3d_ir_edrawings.preview import PreviewImage, preview_image
 
 ADAPTER_NAME = "cad3d-ir-edrawings"
-ADAPTER_VERSION = "0.3.3"
+ADAPTER_VERSION = "0.3.4"
 DEFAULT_SCALE_MM_PER_UNIT = 1000.0
 """SOLIDWORKS writers store metres and omit ``model_units``."""
 
@@ -223,6 +230,18 @@ def sniff(head: bytes) -> tuple[str | None, bool]:
 # -- source -------------------------------------------------------------------
 
 
+def _checked_scale(value: float | None) -> float | None:
+    """Validate a ``scale_mm_per_unit`` argument: ``None`` or a positive number."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("scale_mm_per_unit must be a number of millimetres per unit")
+    scale = float(value)
+    if not math.isfinite(scale) or scale <= 0.0:
+        raise ValueError("scale_mm_per_unit must be finite and greater than zero")
+    return scale
+
+
 @dataclass(slots=True)
 class EdrawingsSource:
     """Everything edrawings-kit read from one document before the mapping."""
@@ -239,6 +258,8 @@ class EdrawingsSource:
     diagnostics: list[ImportDiagnostic] = field(default_factory=list)
     limit_profile: str = "service"
     entries: list[dict[str, Any]] = field(default_factory=list)
+    scale_override: float | None = None
+    """Millimetres per source unit stated by the caller (``scale_mm_per_unit``)."""
 
     @property
     def summary(self) -> Any | None:
@@ -263,9 +284,19 @@ class EdrawingsSource:
 
     @property
     def scale(self) -> float:
-        """Millimetres per source unit: ``model_units`` or the metre default."""
+        """Millimetres per source unit: the caller's ``scale_mm_per_unit``, else
+        the stream's ``model_units``, else the metre default."""
+        if self.scale_override is not None:
+            return self.scale_override
         units = self.model_units
         return units if units is not None else DEFAULT_SCALE_MM_PER_UNIT
+
+    @property
+    def scale_source(self) -> str:
+        """Where ``scale`` comes from: ``option``, ``model_units`` or ``default``."""
+        if self.scale_override is not None:
+            return "option"
+        return "model_units" if self.model_units is not None else "default"
 
     @property
     def source_id(self) -> str:
@@ -281,9 +312,15 @@ def read_source(
     display_state: str | None = None,
     include_hidden: bool = False,
     include_preview: bool = True,
+    scale_mm_per_unit: float | None = None,
 ) -> EdrawingsSource:
-    """Read the container and its display bundle with edrawings-kit."""
+    """Read the container and its display bundle with edrawings-kit.
+
+    ``scale_mm_per_unit`` states the millimetres per stream unit when the
+    caller knows it from outside the stream; see :class:`EdrawingsImporter`.
+    """
     source_path = Path(path)
+    scale_override = _checked_scale(scale_mm_per_unit)
     kit_limits = limits if limits is not None else limits_for(limit_profile)
     try:
         document = ed.read_file(source_path, limits=kit_limits)
@@ -309,6 +346,7 @@ def read_source(
         document=document,
         display=None,
         limit_profile=limit_profile,
+        scale_override=scale_override,
         entries=[
             {
                 "id": entry.id,
@@ -618,6 +656,13 @@ class EdrawingsImporter:
     occurrences (they stay out of the GLB). ``limit_profile`` picks the
     edrawings-kit resource limits (``service`` is bounded for shared servers,
     ``desktop`` is larger); ``limits`` overrides them with explicit values.
+
+    ``scale_mm_per_unit`` states how many millimetres one unit of the stream
+    is. Leave it out for eDrawings files: they carry ``model_units``, or are
+    metres. Pass it for an HSF stream taken out of another container whose
+    description gives the scale, such as the W3D graphics of a DWF 3D section
+    (the units of the section times the scale of the resource's transform); it
+    then replaces both the stream's ``model_units`` and the metre default.
     """
 
     format_name = "edrawings"
@@ -633,6 +678,7 @@ class EdrawingsImporter:
         include_hidden: bool = False,
         limit_profile: str = "service",
         limits: ed.Limits | None = None,
+        scale_mm_per_unit: float | None = None,
     ) -> None:
         if limit_profile not in LIMIT_PROFILES:
             raise ValueError(
@@ -645,6 +691,7 @@ class EdrawingsImporter:
         self.include_hidden = include_hidden
         self.limit_profile = limit_profile
         self.limits = limits
+        self.scale_mm_per_unit = _checked_scale(scale_mm_per_unit)
 
     @property
     def accepted_suffixes(self) -> frozenset[str]:
@@ -700,6 +747,7 @@ class EdrawingsImporter:
             display_state=self.display_state,
             include_hidden=self.include_hidden,
             include_preview=self.include_preview,
+            scale_mm_per_unit=self.scale_mm_per_unit,
         )
         return _map_source(source, options=options, resources=resources)
 
@@ -1106,6 +1154,7 @@ def _map_source(
             "mount_path": mount_path,
             "model_units": source.model_units,
             "scale_mm_per_unit": scale,
+            "scale_source": source.scale_source,
             "placement": "estimated",
             "display_status": None if summary is None else summary.status,
             "placement_status": (None if summary is None else summary.placement_status),
@@ -1542,6 +1591,7 @@ def _map_source(
         "writer_year": writer_year,
         "model_units": source.model_units,
         "scale_mm_per_unit": scale,
+        "scale_source": source.scale_source,
         "display_status": None if summary is None else summary.status,
         "placement_status": None if summary is None else summary.placement_status,
         "records": 0 if statistics_kit is None else int(statistics_kit.records),
