@@ -79,7 +79,14 @@ reads the component tree and places every occurrence, with the linked designs
 of an F3Z expanded in place, and the current bodies of the shown components
 become exact OCCT solids (centimetres to millimetres), written as the same GLB
 layout and, through `export_step`, as a STEP assembly. It is MIT licensed like
-the core and needs Python 3.11 or later.
+the core and needs Python 3.11 or later. The `cad3d-ir-acis` member reads ACIS
+and Autodesk ShapeManager models (`.sat`, `.sab`, `.smt`, `.smb`) through
+cq-acis: the text and the binary form are told apart by their content, the
+bodies become exact OCCT shapes in millimetres, coloured and named from their
+attributes, and a body that does not form a solid is kept by the faces that
+could be built. The file is one part whose bodies are listed; it is written
+as the same GLB layout and, through `export_step`, as a STEP assembly. It is
+MIT licensed like the core and needs Python 3.11 or later.
 
 ## Visualization meshes
 
@@ -170,6 +177,10 @@ uv run --package cad3d-ir-inventor cad3d-ir-inventor part.ipt output/ --step par
 # Fusion adapter (Python 3.11 or later)
 uv run --package cad3d-ir-fusion pytest packages/cad3d-ir-fusion/tests
 uv run --package cad3d-ir-fusion cad3d-ir-fusion assembly.f3z output/ --step assembly.step
+
+# ACIS adapter (Python 3.11 or later)
+uv run --package cad3d-ir-acis pytest packages/cad3d-ir-acis/tests
+uv run --package cad3d-ir-acis cad3d-ir-acis bracket.sat output/ --step bracket.step
 ```
 
 ## Minimal use
@@ -203,8 +214,8 @@ and abstraction gate are described in
 
 ## License
 
-`cad3d-ir`, `cad3d-ir-step`, `cad3d-ir-edrawings`, `cad3d-ir-parasolid` and
-`cad3d-ir-fusion` are MIT licensed.
+`cad3d-ir`, `cad3d-ir-step`, `cad3d-ir-edrawings`, `cad3d-ir-parasolid`,
+`cad3d-ir-fusion` and `cad3d-ir-acis` are MIT licensed.
 `packages/cad3d-ir-sldprt`, `packages/cad3d-ir-icad` and
 `packages/cad3d-ir-inventor` are licensed separately under the PolyForm
 Noncommercial License 1.0.0 by UnRobotics Inc., following sldkit, icadkit and

@@ -1,0 +1,89 @@
+700 0 1 0 
+@19 cad3d-ir-acis tests @8 ACIS 7.0 @24 Thu Jan 01 00:00:00 2026 
+1 9.9999999999999995e-007 1e-010 
+body $-1 -1 $-1 $1 $-1 $-1 #
+lump $-1 -1 $-1 $-1 $2 $0 #
+shell $-1 -1 $-1 $-1 $-1 $3 $-1 $1 #
+face $-1 -1 $-1 $4 $9 $2 $-1 $15 forward single #
+face $-1 -1 $-1 $5 $10 $2 $-1 $16 forward single #
+face $-1 -1 $-1 $6 $11 $2 $-1 $17 forward single #
+face $-1 -1 $-1 $7 $12 $2 $-1 $18 forward single #
+face $-1 -1 $-1 $8 $13 $2 $-1 $19 forward single #
+face $-1 -1 $-1 $-1 $14 $2 $-1 $20 forward single #
+loop $-1 -1 $-1 $-1 $21 $3 #
+loop $-1 -1 $-1 $-1 $25 $4 #
+loop $-1 -1 $-1 $-1 $29 $5 #
+loop $-1 -1 $-1 $-1 $33 $6 #
+loop $-1 -1 $-1 $-1 $37 $7 #
+loop $-1 -1 $-1 $-1 $41 $8 #
+plane-surface $-1 -1 $-1 5 5 0 0 0 -1 0 1 0 forward_v I I I I #
+mystery-surface $-1 -1 $-1 0 #
+plane-surface $-1 -1 $-1 5 0 5 0 -1 0 1 0 0 forward_v I I I I #
+plane-surface $-1 -1 $-1 5 10 5 0 1 0 0 0 1 forward_v I I I I #
+plane-surface $-1 -1 $-1 0 5 5 -1 0 0 0 0 1 forward_v I I I I #
+plane-surface $-1 -1 $-1 10 5 5 1 0 0 0 1 0 forward_v I I I I #
+coedge $-1 -1 $-1 $22 $24 $40 $45 forward $9 $-1 #
+coedge $-1 -1 $-1 $23 $21 $36 $46 forward $9 $-1 #
+coedge $-1 -1 $-1 $24 $22 $41 $47 reversed $9 $-1 #
+coedge $-1 -1 $-1 $21 $23 $29 $48 reversed $9 $-1 #
+coedge $-1 -1 $-1 $26 $28 $31 $49 forward $10 $-1 #
+coedge $-1 -1 $-1 $27 $25 $43 $50 forward $10 $-1 #
+coedge $-1 -1 $-1 $28 $26 $34 $51 reversed $10 $-1 #
+coedge $-1 -1 $-1 $25 $27 $38 $52 reversed $10 $-1 #
+coedge $-1 -1 $-1 $30 $32 $24 $48 forward $11 $-1 #
+coedge $-1 -1 $-1 $31 $29 $44 $53 forward $11 $-1 #
+coedge $-1 -1 $-1 $32 $30 $25 $49 reversed $11 $-1 #
+coedge $-1 -1 $-1 $29 $31 $37 $54 reversed $11 $-1 #
+coedge $-1 -1 $-1 $34 $36 $39 $55 forward $12 $-1 #
+coedge $-1 -1 $-1 $35 $33 $27 $51 forward $12 $-1 #
+coedge $-1 -1 $-1 $36 $34 $42 $56 reversed $12 $-1 #
+coedge $-1 -1 $-1 $33 $35 $22 $46 reversed $12 $-1 #
+coedge $-1 -1 $-1 $38 $40 $32 $54 forward $13 $-1 #
+coedge $-1 -1 $-1 $39 $37 $28 $52 forward $13 $-1 #
+coedge $-1 -1 $-1 $40 $38 $33 $55 reversed $13 $-1 #
+coedge $-1 -1 $-1 $37 $39 $21 $45 reversed $13 $-1 #
+coedge $-1 -1 $-1 $42 $44 $23 $47 forward $14 $-1 #
+coedge $-1 -1 $-1 $43 $41 $35 $56 forward $14 $-1 #
+coedge $-1 -1 $-1 $44 $42 $26 $50 reversed $14 $-1 #
+coedge $-1 -1 $-1 $41 $43 $30 $53 reversed $14 $-1 #
+edge $-1 -1 $-1 $69 0 $71 10 $21 $57 forward @7 unknown #
+edge $-1 -1 $-1 $71 0 $72 10 $22 $58 forward @7 unknown #
+edge $-1 -1 $-1 $70 0 $72 10 $23 $59 forward @7 unknown #
+edge $-1 -1 $-1 $69 0 $70 10 $24 $60 forward @7 unknown #
+edge $-1 -1 $-1 $73 0 $74 10 $25 $61 forward @7 unknown #
+edge $-1 -1 $-1 $74 0 $76 10 $26 $62 forward @7 unknown #
+edge $-1 -1 $-1 $75 0 $76 10 $27 $63 forward @7 unknown #
+edge $-1 -1 $-1 $73 0 $75 10 $28 $64 forward @7 unknown #
+edge $-1 -1 $-1 $70 0 $74 10 $30 $65 forward @7 unknown #
+edge $-1 -1 $-1 $69 0 $73 10 $32 $66 forward @7 unknown #
+edge $-1 -1 $-1 $71 0 $75 10 $33 $67 forward @7 unknown #
+edge $-1 -1 $-1 $72 0 $76 10 $35 $68 forward @7 unknown #
+straight-curve $-1 -1 $-1 0 0 0 0 1 0 I I #
+straight-curve $-1 -1 $-1 0 10 0 1 0 0 I I #
+straight-curve $-1 -1 $-1 10 0 0 0 1 0 I I #
+straight-curve $-1 -1 $-1 0 0 0 1 0 0 I I #
+straight-curve $-1 -1 $-1 0 0 10 1 0 0 I I #
+straight-curve $-1 -1 $-1 10 0 10 0 1 0 I I #
+straight-curve $-1 -1 $-1 0 10 10 1 0 0 I I #
+straight-curve $-1 -1 $-1 0 0 10 0 1 0 I I #
+straight-curve $-1 -1 $-1 10 0 0 0 0 1 I I #
+straight-curve $-1 -1 $-1 0 0 0 0 0 1 I I #
+straight-curve $-1 -1 $-1 0 10 0 0 0 1 I I #
+straight-curve $-1 -1 $-1 10 10 0 0 0 1 I I #
+vertex $-1 -1 $-1 $45 $77 #
+vertex $-1 -1 $-1 $47 $78 #
+vertex $-1 -1 $-1 $45 $79 #
+vertex $-1 -1 $-1 $46 $80 #
+vertex $-1 -1 $-1 $49 $81 #
+vertex $-1 -1 $-1 $49 $82 #
+vertex $-1 -1 $-1 $51 $83 #
+vertex $-1 -1 $-1 $50 $84 #
+point $-1 -1 $-1 0 0 0 #
+point $-1 -1 $-1 10 0 0 #
+point $-1 -1 $-1 0 10 0 #
+point $-1 -1 $-1 10 10 0 #
+point $-1 -1 $-1 0 0 10 #
+point $-1 -1 $-1 10 0 10 #
+point $-1 -1 $-1 0 10 10 #
+point $-1 -1 $-1 10 10 10 #
+End-of-ACIS-data 

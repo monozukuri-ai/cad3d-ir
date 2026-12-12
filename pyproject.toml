@@ -76,6 +76,7 @@ members = [
     "packages/cad3d-ir-parasolid",
     "packages/cad3d-ir-inventor",
     "packages/cad3d-ir-fusion",
+    "packages/cad3d-ir-acis",
 ]
 
 [tool.ruff]

@@ -1,0 +1,113 @@
+700 0 3 0 
+@19 cad3d-ir-acis tests @8 ACIS 7.0 @24 Thu Jan 01 00:00:00 2026 
+1 9.9999999999999995e-007 1e-010 
+body $26 -1 $-1 $1 $-1 $-1 #
+lump $-1 -1 $-1 $-1 $2 $0 #
+shell $-1 -1 $-1 $-1 $-1 $3 $-1 $1 #
+face $-1 -1 $-1 $-1 $4 $2 $-1 $5 forward double out #
+loop $-1 -1 $-1 $-1 $6 $3 #
+plane-surface $-1 -1 $-1 10 10 0 0 0 1 1 0 0 forward_v I I I I #
+coedge $-1 -1 $-1 $7 $9 $-1 $10 forward $4 $-1 #
+coedge $-1 -1 $-1 $8 $6 $-1 $11 forward $4 $-1 #
+coedge $-1 -1 $-1 $9 $7 $-1 $12 forward $4 $-1 #
+coedge $-1 -1 $-1 $6 $8 $-1 $13 reversed $4 $-1 #
+edge $-1 -1 $-1 $18 0 $19 20 $6 $14 forward @7 unknown #
+edge $-1 -1 $-1 $19 0 $20 20 $7 $15 forward @7 unknown #
+edge $-1 -1 $-1 $20 0 $21 20 $8 $16 forward @7 unknown #
+edge $-1 -1 $-1 $18 0 $21 20 $9 $17 forward @7 unknown #
+straight-curve $-1 -1 $-1 0 0 0 1 0 0 I I #
+straight-curve $-1 -1 $-1 20 0 0 0 1 0 I I #
+straight-curve $-1 -1 $-1 20 20 0 -1 0 0 I I #
+straight-curve $-1 -1 $-1 0 0 0 0 1 0 I I #
+vertex $-1 -1 $-1 $10 $22 #
+vertex $-1 -1 $-1 $10 $23 #
+vertex $-1 -1 $-1 $11 $24 #
+vertex $-1 -1 $-1 $12 $25 #
+point $-1 -1 $-1 0 0 0 #
+point $-1 -1 $-1 20 0 0 #
+point $-1 -1 $-1 20 20 0 #
+point $-1 -1 $-1 0 20 0 #
+color-adesk-attrib $-1 -1 $-1 $-1 $0 1 #
+body $105 -1 $-1 $28 $-1 $-1 #
+lump $-1 -1 $-1 $-1 $29 $27 #
+shell $-1 -1 $-1 $-1 $-1 $30 $-1 $28 #
+face $-1 -1 $-1 $31 $35 $29 $-1 $40 forward single #
+face $-1 -1 $-1 $32 $36 $29 $-1 $41 forward single #
+face $-1 -1 $-1 $33 $37 $29 $-1 $42 forward single #
+face $-1 -1 $-1 $34 $38 $29 $-1 $43 forward single #
+face $-1 -1 $-1 $-1 $39 $29 $-1 $44 forward single #
+loop $-1 -1 $-1 $-1 $45 $30 #
+loop $-1 -1 $-1 $-1 $49 $31 #
+loop $-1 -1 $-1 $-1 $53 $32 #
+loop $-1 -1 $-1 $-1 $57 $33 #
+loop $-1 -1 $-1 $-1 $61 $34 #
+plane-surface $-1 -1 $-1 35 5 0 0 0 -1 0 1 0 forward_v I I I I #
+plane-surface $-1 -1 $-1 35 0 5 0 -1 0 1 0 0 forward_v I I I I #
+plane-surface $-1 -1 $-1 35 10 5 0 1 0 0 0 1 forward_v I I I I #
+plane-surface $-1 -1 $-1 30 5 5 -1 0 0 0 0 1 forward_v I I I I #
+plane-surface $-1 -1 $-1 40 5 5 1 0 0 0 1 0 forward_v I I I I #
+coedge $-1 -1 $-1 $46 $48 $60 $65 forward $35 $-1 #
+coedge $-1 -1 $-1 $47 $45 $56 $66 forward $35 $-1 #
+coedge $-1 -1 $-1 $48 $46 $61 $67 reversed $35 $-1 #
+coedge $-1 -1 $-1 $45 $47 $49 $68 reversed $35 $-1 #
+coedge $-1 -1 $-1 $50 $52 $48 $68 forward $36 $-1 #
+coedge $-1 -1 $-1 $51 $49 $64 $69 forward $36 $-1 #
+coedge $-1 -1 $-1 $52 $50 $-1 $70 reversed $36 $-1 #
+coedge $-1 -1 $-1 $49 $51 $57 $71 reversed $36 $-1 #
+coedge $-1 -1 $-1 $54 $56 $59 $72 forward $37 $-1 #
+coedge $-1 -1 $-1 $55 $53 $-1 $73 forward $37 $-1 #
+coedge $-1 -1 $-1 $56 $54 $62 $74 reversed $37 $-1 #
+coedge $-1 -1 $-1 $53 $55 $46 $66 reversed $37 $-1 #
+coedge $-1 -1 $-1 $58 $60 $52 $71 forward $38 $-1 #
+coedge $-1 -1 $-1 $59 $57 $-1 $75 forward $38 $-1 #
+coedge $-1 -1 $-1 $60 $58 $53 $72 reversed $38 $-1 #
+coedge $-1 -1 $-1 $57 $59 $45 $65 reversed $38 $-1 #
+coedge $-1 -1 $-1 $62 $64 $47 $67 forward $39 $-1 #
+coedge $-1 -1 $-1 $63 $61 $55 $74 forward $39 $-1 #
+coedge $-1 -1 $-1 $64 $62 $-1 $76 reversed $39 $-1 #
+coedge $-1 -1 $-1 $61 $63 $50 $69 reversed $39 $-1 #
+edge $-1 -1 $-1 $89 0 $91 10 $45 $77 forward @7 unknown #
+edge $-1 -1 $-1 $91 0 $92 10 $46 $78 forward @7 unknown #
+edge $-1 -1 $-1 $90 0 $92 10 $47 $79 forward @7 unknown #
+edge $-1 -1 $-1 $89 0 $90 10 $48 $80 forward @7 unknown #
+edge $-1 -1 $-1 $90 0 $94 10 $50 $81 forward @7 unknown #
+edge $-1 -1 $-1 $93 0 $94 10 $51 $82 forward @7 unknown #
+edge $-1 -1 $-1 $89 0 $93 10 $52 $83 forward @7 unknown #
+edge $-1 -1 $-1 $91 0 $95 10 $53 $84 forward @7 unknown #
+edge $-1 -1 $-1 $95 0 $96 10 $54 $85 forward @7 unknown #
+edge $-1 -1 $-1 $92 0 $96 10 $55 $86 forward @7 unknown #
+edge $-1 -1 $-1 $93 0 $95 10 $58 $87 forward @7 unknown #
+edge $-1 -1 $-1 $94 0 $96 10 $63 $88 forward @7 unknown #
+straight-curve $-1 -1 $-1 30 0 0 0 1 0 I I #
+straight-curve $-1 -1 $-1 30 10 0 1 0 0 I I #
+straight-curve $-1 -1 $-1 40 0 0 0 1 0 I I #
+straight-curve $-1 -1 $-1 30 0 0 1 0 0 I I #
+straight-curve $-1 -1 $-1 40 0 0 0 0 1 I I #
+straight-curve $-1 -1 $-1 30 0 10 1 0 0 I I #
+straight-curve $-1 -1 $-1 30 0 0 0 0 1 I I #
+straight-curve $-1 -1 $-1 30 10 0 0 0 1 I I #
+straight-curve $-1 -1 $-1 30 10 10 1 0 0 I I #
+straight-curve $-1 -1 $-1 40 10 0 0 0 1 I I #
+straight-curve $-1 -1 $-1 30 0 10 0 1 0 I I #
+straight-curve $-1 -1 $-1 40 0 10 0 1 0 I I #
+vertex $-1 -1 $-1 $65 $97 #
+vertex $-1 -1 $-1 $67 $98 #
+vertex $-1 -1 $-1 $65 $99 #
+vertex $-1 -1 $-1 $66 $100 #
+vertex $-1 -1 $-1 $70 $101 #
+vertex $-1 -1 $-1 $69 $102 #
+vertex $-1 -1 $-1 $72 $103 #
+vertex $-1 -1 $-1 $73 $104 #
+point $-1 -1 $-1 30 0 0 #
+point $-1 -1 $-1 40 0 0 #
+point $-1 -1 $-1 30 10 0 #
+point $-1 -1 $-1 40 10 0 #
+point $-1 -1 $-1 30 0 10 #
+point $-1 -1 $-1 40 0 10 #
+point $-1 -1 $-1 30 10 10 #
+point $-1 -1 $-1 40 10 10 #
+truecolor-adesk-attrib $-1 -1 $-1 $-1 $27 -1040154369 #
+body $-1 -1 $-1 $107 $-1 $-1 #
+lump $-1 -1 $-1 $-1 $108 $106 #
+shell $-1 -1 $-1 $-1 $-1 $-1 $-1 $107 #
+End-of-ACIS-data 

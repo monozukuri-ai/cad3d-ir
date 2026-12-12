@@ -228,6 +228,62 @@ The test designs under `packages/cad3d-ir-fusion/tests/data` were assembled
 from the documented layouts with buildf3d's fixture builders and hold ASM
 bodies authored with cq-acis; no file produced by Fusion is committed.
 
+## ACIS models through cq-acis
+
+`packages/cad3d-ir-acis` maps one ACIS or Autodesk ShapeManager model to the
+IR through cq-acis: the text forms (`.sat`, `.smt`) and the binary forms
+(`.sab`, `.smb`).
+
+- The form is read from the content. A binary model starts with a signature;
+  a text model starts with a line of four integers, the first being the save
+  format, followed from format 200 on by a line of counted strings. The
+  suffix does not decide: an `.smb` file that is a Gerber layer is not a
+  model.
+- A model stores no assembly. The file becomes one `part` `ProductDefinition`
+  with one `Configuration` named `Stored bodies`, and has no occurrences. The
+  transform of a body is applied to its shape. The source document's
+  properties carry the form, the save format, the product and the modeler of
+  the header and the millimetres per stored unit.
+- Geometry comes from cq-acis, one body at a time, in millimetres: the unit
+  of the header scales the lengths, and a header without a unit is read as
+  millimetres (`ACIS_UNIT_UNSET`). A body that closes is one solid. A body
+  whose faces enclose no volume is kept by its faces (`ACIS_BODY_SHEET`), and
+  a body that did not close into a solid is kept by the faces that could be
+  built (`ACIS_BODY_FACES_ONLY`); the faces that could not be built are left
+  out and counted (`ACIS_FACES_MISSING`). Each kept
+  body is one `Body` with `properties.status` (`converted`, `sheet` or
+  `faces`), one glTF mesh and one node, built with
+  `cad3d_ir_step.shapes.build_glb`. `include_brep` writes one OCCT BREP
+  resource per body.
+- An edge that more than two faces of a shell share joins closed parts that
+  only touch there. The faces at such an edge can be sewn in more than one
+  way, and a wrong pairing still closes. The solid of such a body is kept
+  when the conversion returns one solid per part, each with a positive
+  volume; otherwise the body is kept by its faces.
+- Bodies without faces are left out (`ACIS_BODY_WIRE`), as are bodies with no
+  face that can be built (`ACIS_BODY_UNSUPPORTED`, `ACIS_BODY_FAILED`).
+  `AcisLimits(seconds=...)` bounds the conversion: a body that is not started
+  within that time, or that is not expected to end within it at twice the
+  time per face of the faces converted so far (once a hundred faces have
+  been converted), is reported (`ACIS_TIME_LIMIT`).
+- Colours follow the attributes (`ACIS_COLOURS`): the RGB attribute, whose
+  values are laid out differently by save format, and the colour number and
+  true colour AutoCAD attaches. A face takes its own colour, else the one of
+  its shell or lump, else the one of its body. The attributes hold display
+  (sRGB) values and the glTF materials hold linear ones. A body is named from
+  the name a writer attached, and `Body_<n>` otherwise.
+- A save format inside a band cq-acis reads that was not verified with a file
+  is read and marked (`ACIS_VERSION_UNVERIFIED`). The history a file stores
+  after its bodies is not read (`ACIS_HISTORY_NOT_READ`).
+- `export_step` writes a flat STEP assembly, one component per body, using
+  the STEP adapter's writer: a solid as a solid, a body kept by its faces as
+  those faces, with the same body and face colours.
+
+The test models under `packages/cad3d-ir-acis/tests/data` are written by a
+script in that folder (polyhedra in the record layout of save format 700) and
+one binary model by cq-acis's authoring; no file produced by a CAD system is
+committed.
+
 ## First abstraction fixture
 
 The repository-owned AP242 fixture contains a root assembly, a base plate, and

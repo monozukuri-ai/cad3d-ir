@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+### cad3d-ir-acis 0.1.0
+
+- New workspace member `packages/cad3d-ir-acis`: ACIS and Autodesk
+  ShapeManager models (`.sat`, `.sab`, `.smt`, `.smb`) through cq-acis 0.4.8
+  or later. MIT licensed; needs Python 3.11 or later (on Python 3.10 the
+  package installs without cq-acis and reading raises `AcisImportError`).
+- `AcisImporter`, `read_source`, `map_source`, `classify`, `export_step` and
+  the `cad3d-ir-acis` command, shaped like the other exact-geometry adapters.
+  `sniff` tells the form of a model from its first bytes (`sat`, `smt`, `sab`
+  or `smb`), independently of the suffix.
+- The file is one `part` whose bodies are listed in one configuration; a
+  model stores no assembly. Lengths are in millimetres, from the unit of the
+  header; a header without a unit is read as millimetres and reported.
+- A body that does not give a solid is kept when its faces can be built: a
+  sheet by its faces, and a body that did not close by the faces that could
+  be built. The faces that could not be built are reported as left out, with
+  their number and the reasons. Wire bodies are left out.
+- A body whose parts only touch along an edge is kept as solids when the
+  conversion returns one solid per part, each with a positive volume, and by
+  its faces otherwise: the faces at an edge that more than two faces share
+  can be sewn in more than one way, and a wrong pairing still closes.
+- Colours come from the RGB attribute and from the colour number and true
+  colour AutoCAD attaches; names from the name attributes writers attach.
+- `AcisLimits(seconds=...)` bounds the conversion of the bodies; a body that
+  is not started within that time, or that is not expected to end within it
+  at twice the time per face of the faces converted so far (once a hundred
+  faces have been converted), is reported as skipped. `max_bytes` refuses a
+  larger file before it is parsed.
+- `export_step` writes one component per body: solids as solids, bodies kept
+  by their faces as faces (`surfaces=False` leaves those out), with the body
+  and face colours.
+- A save format that was not verified with a file is read and marked.
+
 ### cad3d-ir-edrawings 0.3.4
 
 - `EdrawingsImporter(scale_mm_per_unit=...)` and the same argument of
