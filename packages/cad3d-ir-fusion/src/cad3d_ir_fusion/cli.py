@@ -90,8 +90,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         dump_manifest(result.package, manifest_path, pretty=True)
         if args.step is not None:
             step = export_step(source, args.step, schema=args.schema)
+            as_faces = (
+                f" ({step.surface_bodies} written as faces)"
+                if step.surface_bodies
+                else ""
+            )
             print(
-                f"wrote {step.path}: {step.placed} placed bodies, "
+                f"wrote {step.path}: {step.placed} placed bodies{as_faces}, "
                 f"{len(step.skipped)} skipped"
             )
     except (FusionImportError, OSError, ValueError) as exc:
@@ -118,10 +123,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         item.severity in {"warning", "error"} for item in result.diagnostics
     )
     statistics = result.statistics
+    # Bodies that are not solids (surfaces, bodies that did not close) are shown
+    # by their faces; the line names them only when there are any.
+    as_faces = statistics.get("bodies_shown", 0) - statistics.get("bodies_converted", 0)
     print(
         f"wrote {manifest_path}: {statistics.get('triangles', 0)} triangles, "
         f"{statistics.get('bodies_converted', 0)} of {statistics.get('bodies', 0)} "
-        f"bodies converted, {warning_count} warnings"
+        f"bodies converted"
+        + (f", {as_faces} more shown as faces" if as_faces > 0 else "")
+        + f", {warning_count} warnings"
     )
     return 0
 

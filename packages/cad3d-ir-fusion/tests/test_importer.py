@@ -29,6 +29,7 @@ from cad3d_ir_fusion.importer import (
 
 from .conftest import (
     converted,
+    faces_of_box,
     instance,
     needs_kit,
     rejected,
@@ -390,7 +391,7 @@ def test_bodies_are_sorted_by_outcome(tmp_path: Path) -> None:
             converted(1, 2, approximations=(fit,)),
             rejected(2, 3, "unsupported", "geometry.surface_unsupported", "face $29"),
             rejected(3, 4, "failed", "geometry.pcurve_connection", "loop $7"),
-            rejected(4, 5, "sheet", "geometry.shell_open", "open shell"),
+            converted(4, 5, status="sheet", shape=faces_of_box(), volume_mm3=None),
             rejected(5, 6, "missing", "fusion.body_unmapped", "no ASM body"),
         ),
         components={3: ((), (1, 2, 3, 4, 5, 6))},
@@ -413,7 +414,9 @@ def test_bodies_are_sorted_by_outcome(tmp_path: Path) -> None:
     }
     statistics = result.statistics
     assert statistics["bodies"] == 6 and statistics["bodies_converted"] == 2
-    assert statistics["bodies_open_shell"] == statistics["bodies_unsupported"] == 1
+    assert statistics["bodies_shown"] == 3
+    assert statistics["bodies_sheet"] == statistics["bodies_open_shell"] == 1
+    assert statistics["bodies_unsupported"] == 1
     assert statistics["bodies_failed"] == statistics["bodies_missing"] == 1
     assert statistics["unsupported_reasons"] == {
         "geometry.surface_unsupported": 1,
@@ -421,13 +424,18 @@ def test_bodies_are_sorted_by_outcome(tmp_path: Path) -> None:
     }
     assert statistics["approximated_curves"] == 1
     assert statistics["largest_fit_tolerance_mm"] == pytest.approx(0.002)
-    assert [item.name for item in result.package.bodies] == ["Shell", "Body_2"]
+    assert [item.name for item in result.package.bodies] == [
+        "Shell",
+        "Body_2",
+        "Body_5",
+    ]
     (product,) = result.package.product_definitions
     assert product.kind == "part" and product.name == "Bracket"
     (configuration,) = result.package.configurations
-    assert len(configuration.body_ids) == 2
-    shell, fitted = result.package.representations
+    assert len(configuration.body_ids) == 3
+    shell, fitted, sheet = result.package.representations
     assert (shell.fidelity, fitted.fidelity) == ("exact", "approximate")
+    assert sheet.derivation.metadata["status"] == "sheet"
     details = {item.code: item.details for item in result.diagnostics}
     assert details["FUSION_BODY_FAILED"]["reasons"] == {"geometry.pcurve_connection": 1}
     assert details["FUSION_BODY_MISSING"]["reasons"] == {"fusion.body_unmapped": 1}

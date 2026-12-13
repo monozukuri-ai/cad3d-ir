@@ -1,9 +1,11 @@
 """Write a Fusion design as STEP from its converted exact bodies.
 
-The solids are the current bodies of the design as cq-acis converts them,
+The shapes are the current bodies of the design as cq-acis converts them,
 placed where the shown occurrences put them. The STEP file is a flat assembly:
 one component per placed body, named after the body. Hidden occurrences and
-hidden bodies are left out.
+hidden bodies are left out. A solid is written as a solid. A body shown by its
+faces (a surface body, or a body that did not close into a solid) is written
+as those faces, without a volume; ``surfaces=False`` leaves such bodies out.
 
 Bodies and faces carry the colour of their appearance; textures and
 transparency are not read. Every colour is given to a solid or to a face of a
@@ -39,7 +41,12 @@ _DEFAULT_NAME = "model"
 
 @dataclass(frozen=True, slots=True)
 class FusionStepResult:
-    """What :func:`export_step` wrote."""
+    """What :func:`export_step` wrote.
+
+    ``bodies`` counts the solids and ``surface_bodies`` the bodies written as
+    faces; ``placed`` counts the places of both. ``skipped`` lists the bodies
+    that are not in the file with their reason.
+    """
 
     path: Path
     byte_length: int
@@ -52,6 +59,7 @@ class FusionStepResult:
     skipped: tuple[tuple[str, str], ...]
     coloured_placements: int = 0
     coloured_faces: int = 0
+    surface_bodies: int = 0
 
 
 def _set_name(label: Any, name: str) -> None:
@@ -69,32 +77,44 @@ def _paint(
     shape: Any,
     colour: Any,
     face_colours: dict[int, Any],
+    solid: bool = True,
 ) -> int:
     """Colour the solids of a shape label and its faces with their own appearance.
 
     A body can hold several solids; the colour goes to each of them, because a
-    colour on their compound does not reach the solids of the STEP file.
-    Returns the number of faces coloured.
+    colour on their compound does not reach the solids of the STEP file. A
+    body without solids (``solid`` false) takes the colour on each of its
+    faces. Returns the number of faces coloured with an appearance of their
+    own.
     """
     from OCP.TopAbs import TopAbs_FACE, TopAbs_SOLID
     from OCP.TopExp import TopExp, TopExp_Explorer
     from OCP.TopTools import TopTools_IndexedMapOfShape
     from OCP.XCAFDoc import XCAFDoc_ColorSurf
 
+    faces = TopTools_IndexedMapOfShape()
+    if face_colours or not solid:
+        TopExp.MapShapes_s(shape, TopAbs_FACE, faces)
     if colour is not None:
         if shape.ShapeType() == TopAbs_SOLID:
             color_tool.SetColor(label, _rgba(colour), XCAFDoc_ColorSurf)
-        else:
+        elif solid:
             explorer = TopExp_Explorer(shape, TopAbs_SOLID)
             while explorer.More():
-                solid = shape_tool.AddSubShape(label, explorer.Current())
-                if not solid.IsNull():
-                    color_tool.SetColor(solid, _rgba(colour), XCAFDoc_ColorSurf)
+                part = shape_tool.AddSubShape(label, explorer.Current())
+                if not part.IsNull():
+                    color_tool.SetColor(part, _rgba(colour), XCAFDoc_ColorSurf)
                 explorer.Next()
+        else:
+            for index in range(1, faces.Extent() + 1):
+                own = face_colours.get(index)
+                if own is not None and own != colour:
+                    continue
+                face = shape_tool.AddSubShape(label, faces.FindKey(index))
+                if not face.IsNull():
+                    color_tool.SetColor(face, _rgba(colour), XCAFDoc_ColorSurf)
     painted = 0
     if face_colours:
-        faces = TopTools_IndexedMapOfShape()
-        TopExp.MapShapes_s(shape, TopAbs_FACE, faces)
         for index, face_colour in face_colours.items():
             if face_colour == colour or not 1 <= index <= faces.Extent():
                 continue
@@ -113,14 +133,16 @@ def export_step(
     schema: StepSchema = "AP214",
     unit: StepUnit = "mm",
     name: str | None = None,
+    surfaces: bool = True,
     limits: Any | None = None,
 ) -> FusionStepResult:
     """Write the converted bodies of a design as a STEP assembly.
 
     ``src`` may be a path or a :class:`FusionSource` read with conversion. The
-    destination must not exist. Bodies that did not convert are listed in
-    ``skipped`` with their reason. ``coloured_faces`` counts the faces coloured
-    on the written shapes.
+    destination must not exist. Bodies that are not written are listed in
+    ``skipped`` with their reason: those without a shape and, with
+    ``surfaces=False``, those shown by their faces. ``coloured_faces`` counts
+    the faces coloured on the written shapes.
     """
     _validate(schema, unit)
     target = Path(dst)
@@ -137,12 +159,14 @@ def export_step(
             "the geometry kernel is not installed"
         )
     classification = classify(source)
+    written = [body for body in classification.converted if body.solid or surfaces]
+    kept = {body.index for body in written}
     skipped = tuple(
         (body.label, body.reason or body.status)
         for body in classification.bodies
-        if body.shape is None
+        if body.index not in kept
     )
-    placed = placements(source)
+    placed = [item for item in placements(source) if item.body.index in kept]
     if not placed:
         raise FusionExportError(
             f"no body of {source.path} yielded a shape to write as STEP"
@@ -160,7 +184,7 @@ def export_step(
         root = shape_tool.NewShape()
         _set_name(root, (name or source.path.stem or _DEFAULT_NAME).strip())
         labels: dict[tuple[int, Any], Any] = {}
-        written: set[int] = set()
+        shared: set[int] = set()
         counts: dict[str, int] = {}
         for item in placed:
             body = item.body
@@ -169,14 +193,20 @@ def export_step(
                 # The first colour of a body is written on its shape; another
                 # colour gets a copy of the topology over the same geometry.
                 shape = body.shape
-                if body.index in written:
+                if body.index in shared:
                     shape = BRepBuilderAPI_Copy(shape, False, False).Shape()
-                written.add(body.index)
+                shared.add(body.index)
                 label = shape_tool.AddShape(shape, False)
                 labels[(body.index, item.colour)] = label
                 _set_name(label, item.label)
                 coloured_faces += _paint(
-                    shape_tool, color_tool, label, shape, item.colour, body.face_colours
+                    shape_tool,
+                    color_tool,
+                    label,
+                    shape,
+                    item.colour,
+                    body.face_colours,
+                    body.solid,
                 )
             component = shape_tool.AddComponent(
                 root, label, location_from_matrix(item.matrix)
@@ -194,19 +224,19 @@ def export_step(
         tessellated=False,
         colors=bool(coloured_placements or coloured_faces),
     )
-    converted = classification.converted
     return FusionStepResult(
         path=target,
         byte_length=byte_length,
         schema=schema,
         unit=unit,
         kind=source.kind,
-        bodies=len(converted),
+        bodies=sum(body.solid for body in written),
         placed=len(placed),
-        approximated_bodies=sum(not body.exact for body in converted),
+        approximated_bodies=sum(not body.exact for body in written),
         skipped=skipped,
         coloured_placements=coloured_placements,
         coloured_faces=coloured_faces,
+        surface_bodies=sum(not body.solid for body in written),
     )
 
 

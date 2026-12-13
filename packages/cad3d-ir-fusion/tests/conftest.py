@@ -67,6 +67,23 @@ def box_shape(dx: float = 10.0, dy: float = 20.0, dz: float = 30.0) -> Any:
     return BRepPrimAPI_MakeBox(dx, dy, dz).Shape()
 
 
+def faces_of_box(count: int = 6) -> Any:
+    """The first ``count`` faces of the box, as a body shown by its faces has them."""
+    from OCP.BRep import BRep_Builder
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS_Compound
+
+    compound = TopoDS_Compound()
+    builder = BRep_Builder()
+    builder.MakeCompound(compound)
+    explorer = TopExp_Explorer(box_shape(), TopAbs_FACE)
+    for _ in range(count):
+        builder.Add(compound, explorer.Current())
+        explorer.Next()
+    return compound
+
+
 def translate(x: float, y: float = 0.0, z: float = 0.0) -> list[float]:
     """A row-major placement in centimetres, as buildf3d returns it."""
     return [1.0, 0.0, 0.0, x, 0.0, 1.0, 0.0, y, 0.0, 0.0, 1.0, z, 0.0, 0.0, 0.0, 1.0]

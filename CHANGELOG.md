@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+### cad3d-ir-fusion 0.1.3
+
+- A body that does not close into a solid is shown by its faces instead of
+  being left out: a surface body of the design (status `sheet`,
+  `FUSION_BODY_SHEET`), and a body of which a face could not be built or of
+  which the faces do not sew into a closed shell (status `faces`,
+  `FUSION_BODY_FACES_ONLY`). Such a body has a shape and no volume;
+  `BodyRecord.solid` tells the two kinds apart. The faces that could not be
+  built are counted (`BodyRecord.missing_faces`, `missing_reasons`,
+  `FUSION_FACES_MISSING`). A body of which no face can be built is left out
+  as before.
+- Every body is first converted as a solid; the faces of the bodies that did
+  not close are built after that, the bodies with the fewest faces first.
+  `read_source(..., faces_seconds=...)` and `FusionImporter(faces_seconds=...)`
+  bound that second pass by the time since the start of the conversion; a
+  body it does not reach is left out with status `skipped`
+  (`FUSION_BODY_SKIPPED`). The default builds the faces of every such body.
+- `export_step` writes these bodies as faces and counts them in
+  `FusionStepResult.surface_bodies`; `bodies` counts the solids.
+  `surfaces=False` leaves them out. A colour of such a body is given to its
+  faces.
+- `statistics` gains `bodies_shown`, `bodies_sheet`, `bodies_faces_only`,
+  `bodies_skipped`, `missing_faces` and `faces_only_reasons`.
+  `bodies_converted` counts the solids, as before. `bodies_open_shell` keeps
+  the count of the surface bodies, which are now shown.
+- `FUSION_BODY_SHEET` now says that the bodies are shown (`preserved`, with
+  `faces` in its details); up to 0.1.2 it said that they were left out.
+- The `cad3d-ir-fusion` command names the bodies shown as faces after the
+  count of the converted ones, and the bodies written as faces to the STEP
+  file, when there are any.
+- Needs `cq-acis>=0.4.8`.
+
 ### cad3d-ir-acis 0.1.0
 
 - New workspace member `packages/cad3d-ir-acis`: ACIS and Autodesk

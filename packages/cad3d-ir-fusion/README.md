@@ -11,6 +11,14 @@ the same design can be written as a STEP assembly (`export_step`).
 
 A Fusion design stores lengths in centimetres; the package is in millimetres.
 
+A body that does not close into a solid is shown by its faces: a surface body
+of the design (`FUSION_BODY_SHEET`), and a body of which a face could not be
+built or of which the faces do not sew into a closed shell
+(`FUSION_BODY_FACES_ONLY`). Such a body has no volume. The faces that could not
+be built are counted and left out (`FUSION_FACES_MISSING`). In the STEP file
+these bodies are written as faces, not as solids; `export_step(...,
+surfaces=False)` leaves them out.
+
 Colours follow the appearances of the design. A placed body takes the
 appearance applied to the body, else the one applied to the nearest
 occurrence above it, else the one of its physical material. A face with an
@@ -45,9 +53,9 @@ What the adapter does not do:
 - Hidden occurrences and hidden bodies are left out of the visualization
   (`FUSION_HIDDEN`). A hidden occurrence stays in the package with
   `visible: false`.
-- Bodies whose faces do not close a volume (surface bodies) are left out
-  (`FUSION_BODY_SHEET`), and so is a body with geometry the converter does not
-  build (`FUSION_BODY_UNSUPPORTED`, `FUSION_BODY_FAILED`).
+- A body of which no face can be built is left out
+  (`FUSION_BODY_UNSUPPORTED`, `FUSION_BODY_FAILED`). A body shown by its faces
+  is not repaired into a solid.
 - Components of linked designs that are not in the file, as in an F3D saved
   without its references, are left out (`FUSION_LINK_UNRESOLVED`).
 - A record stored in a layout buildf3d does not read is skipped and reported
@@ -89,6 +97,15 @@ cad3d-ir-fusion assembly.f3z converted --step assembly.step
 
 `read_source` returns the design and its converted bodies once, so one read
 can feed both `map_source` and `export_step`.
+
+Every body is first converted as a solid; the faces of the bodies that did not
+close are built after that, the bodies with the fewest faces first.
+`read_source(path, faces_seconds=120)` (also `FusionImporter(faces_seconds=...)`)
+bounds that second pass: counting from the start of the conversion, the faces
+of a body are not started once that many seconds have passed, nor when they
+are not expected to be built within them. Such a body is left out and reported
+(`FUSION_BODY_SKIPPED`). Without the argument the faces of every such body are
+built.
 
 ## Package layout
 
@@ -135,7 +152,10 @@ can feed both `map_source` and `export_step`.
 | `FUSION_CANVAS_SKIPPED` | Canvas images that are missing, of another kind or too large, with reasons |
 | `FUSION_HIDDEN` | Hidden occurrences and bodies are left out of the visualization (info) |
 | `FUSION_APPROXIMATED_GEOMETRY` | Stored B-spline fits stand in for procedural curves and surfaces (info) |
-| `FUSION_BODY_SHEET` | Bodies whose faces do not close a volume are left out (info) |
+| `FUSION_BODY_SHEET` | Surface bodies are shown by their faces, without a volume (info) |
+| `FUSION_BODY_FACES_ONLY` | Bodies that did not close into a solid are shown by the faces that could be built, with reasons |
+| `FUSION_FACES_MISSING` | Faces of the bodies shown by their faces that could not be built, with reasons |
+| `FUSION_BODY_SKIPPED` | Bodies that did not close into a solid and whose faces were not built within the time allowed |
 | `FUSION_DESIGN_PARTIAL` | Part of the design is in a layout buildf3d does not read |
 | `FUSION_LINK_UNRESOLVED` | Components of linked designs that are not in the file are left out |
 | `FUSION_BODY_UNSUPPORTED` | Bodies with geometry that is not converted, with reasons |
@@ -151,9 +171,11 @@ can feed both `map_source` and `export_step`.
 
 `statistics` carries the source format (`f3d` or `f3z`), buildf3d's status of
 the design, counts of documents, components, shown instances and hidden
-occurrences, body counts by outcome (`bodies_converted`, `bodies_open_shell`,
-`bodies_unsupported`, `bodies_failed`, `bodies_missing`), the reasons by
-converter code, the counts of approximated curves and surfaces with the
+occurrences, body counts by outcome (`bodies_shown`; of those
+`bodies_converted` solids, `bodies_sheet` and `bodies_faces_only`; and
+`bodies_unsupported`, `bodies_failed`, `bodies_skipped`, `bodies_missing`),
+`missing_faces`, the reasons by converter code (`unsupported_reasons`,
+`faces_only_reasons`), the counts of approximated curves and surfaces with the
 largest fit tolerance, the coloured placements and faces
 (`coloured_placements` of `body_placements`, `coloured_faces`), the canvases
 (`canvases`, `canvases_skipped`, and `pictures` for the places listed), triangle

@@ -26,8 +26,9 @@ def test_adapter_depends_on_core_step_and_the_readers_only_in_this_direction() -
     assert any(item.startswith("cad3d-ir-step>=0.4.3") for item in dependencies)
     # Canvases arrive with buildf3d 0.4.
     assert any(item.startswith("buildf3d>=0.4") for item in dependencies)
-    # The OCCT extra only: the adapter must not pull CadQuery in.
-    assert any(item.startswith("cq-acis[occt]>=0.4.5") for item in dependencies)
+    # The OCCT extra only: the adapter must not pull CadQuery in. The faces of
+    # a body that does not close arrive with cq-acis 0.4.7.
+    assert any(item.startswith("cq-acis[occt]>=0.4.8") for item in dependencies)
     assert all("cadquery]" not in item for item in dependencies)
     assert all("fusion" not in item for item in core["project"]["dependencies"])
     assert all("buildf3d" not in item for item in core["project"]["dependencies"])

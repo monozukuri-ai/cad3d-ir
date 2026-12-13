@@ -211,9 +211,15 @@ package (`.f3z`) to the IR through
   `cad3d_ir_fusion.pictures.show_pictures` returns a copy with each picture
   as a rectangle that carries the image as an unlit texture, for display.
   Whether a canvas is hidden is not read.
-- Bodies that do not convert stay out of the package and are counted by
-  outcome: geometry the converter does not build (`FUSION_BODY_UNSUPPORTED`),
-  faces that do not close a volume (`FUSION_BODY_SHEET`), failures
+- A body that does not close into a solid is shown by its faces, without a
+  volume: a surface body of the design (`FUSION_BODY_SHEET`), and a body of
+  which a face could not be built or of which the faces do not sew into a
+  closed shell (`FUSION_BODY_FACES_ONLY`). The faces that could not be built
+  are counted (`FUSION_FACES_MISSING`). The faces of such bodies are built
+  after every body has been tried as a solid, and `faces_seconds` bounds that
+  pass (`FUSION_BODY_SKIPPED`).
+- Bodies without a shape stay out of the package and are counted by outcome:
+  geometry the converter does not build (`FUSION_BODY_UNSUPPORTED`), failures
   (`FUSION_BODY_FAILED`) and bodies without a readable ASM body
   (`FUSION_BODY_MISSING`).
 - Records in a layout buildf3d does not read are skipped and reported
@@ -221,8 +227,9 @@ package (`.f3z`) to the IR through
   does not hold (`FUSION_LINK_UNRESOLVED`).
 - The preview image the design stores is written as a `preview-image`
   resource whether or not a body converts, so a caller can fall back to it.
-- `export_step` writes the placed solids as a flat STEP assembly, using the
-  STEP adapter's writer, with the same body and face colours.
+- `export_step` writes the placed bodies as a flat STEP assembly, using the
+  STEP adapter's writer, with the same body and face colours. A body shown
+  by its faces is written as those faces, not as a solid.
 
 The test designs under `packages/cad3d-ir-fusion/tests/data` were assembled
 from the documented layouts with buildf3d's fixture builders and hold ASM

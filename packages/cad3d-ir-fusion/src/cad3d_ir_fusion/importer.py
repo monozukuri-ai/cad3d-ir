@@ -9,6 +9,11 @@ one node per shown occurrence and one node per body.
 A Fusion design stores lengths in centimetres; the package is in millimetres.
 Hidden occurrences and hidden bodies are left out of the visualization.
 
+A body that does not close into a solid is shown by its faces: a surface body
+of the design, and a body of which a face could not be built or of which the
+faces do not sew into a closed shell. Such a body has no volume, and the faces
+that could not be built are counted.
+
 Colours follow the appearances of the design. A placed body takes the
 appearance applied to the body, else the one applied to the nearest
 occurrence above it, else the one of its physical material; buildf3d resolves
@@ -82,7 +87,7 @@ from cad3d_ir_fusion.errors import (
 from .pictures import ImageInfo, image_info, image_problem
 
 ADAPTER_NAME = "cad3d-ir-fusion"
-ADAPTER_VERSION = "0.1.2"
+ADAPTER_VERSION = "0.1.3"
 SOURCE_FORMATS = ("f3d", "f3z")
 BREP_MEDIA_TYPE = "application/vnd.opencascade.brep"
 BREP_ENCODING = "occt-brep-ascii-v1"
@@ -95,6 +100,14 @@ SOURCE_TO_TARGET = 10.0
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _SHEET_CODES = frozenset({"geometry.shell_open", "geometry.sewing_no_shell"})
+#: What a face of the next body is taken to cost, as a multiple of what the
+#: faces converted so far have cost on average. A face that cannot be built is
+#: tried in several ways, and faces on spline surfaces take several times as
+#: long as planar ones.
+_ESTIMATE_MARGIN = 2.0
+#: The faces that must have been converted before their cost is used to judge
+#: the next body.
+_ESTIMATE_MIN_FACES = 100
 _MAX_PREVIEW_PIXELS = 50_000_000
 # Names Fusion gives a design that was never saved; the file name says more.
 _PLACEHOLDER_NAMES = frozenset({"", "(unsaved)"})
@@ -258,10 +271,15 @@ def _face_appearance_key(model: Any, face_index: int) -> str | None:
 class BodyRecord:
     """One shown body with its converted shape and outcome.
 
-    ``status`` is ``converted`` (a valid solid), ``sheet`` (faces that do not
-    close a volume), ``unsupported`` (geometry the converter does not build),
-    ``failed`` or ``missing`` (the design names no readable ASM body for it).
-    The shape is in the frame of its component, in millimetres.
+    ``status`` is ``converted`` (a valid solid), ``sheet`` (the faces of a
+    body that encloses no volume), ``faces`` (the faces that could be built
+    of a body that did not close into a solid), ``unsupported`` (geometry the
+    converter does not build), ``failed``, ``skipped`` (a body that did not
+    close into a solid, whose faces were not built within the time allowed) or
+    ``missing`` (the design names no readable ASM body for it). Only the first
+    three have a ``shape``; it is in the frame of the component, in
+    millimetres. ``solid_code`` keeps the converter code of a failed attempt
+    to convert the body as a solid.
     """
 
     index: int
@@ -274,7 +292,14 @@ class BodyRecord:
     status: str = "missing"
     code: str | None = None
     reason: str | None = None
+    solid_code: str | None = None
+    #: Faces the ASM body stores, and those of them that are in the shape.
+    stored_faces: int = 0
     face_count: int = 0
+    #: Faces that could not be built, of a body shown by its faces.
+    missing_faces: int = 0
+    #: Converter codes of the faces that could not be built, with their counts.
+    missing_reasons: dict[str, int] = field(default_factory=dict)
     volume_mm3: float | None = None
     area_mm2: float | None = None
     bounds: Bounds | None = None
@@ -306,6 +331,11 @@ class BodyRecord:
     def exact(self) -> bool:
         """No stored B-spline fit stands in for the body's geometry."""
         return not self.approximations
+
+    @property
+    def solid(self) -> bool:
+        """The shape is a valid solid, not the faces of a body without a volume."""
+        return self.status == "converted"
 
     @property
     def reason_key(self) -> str | None:
@@ -390,7 +420,111 @@ def _thumbnail(kit: Any, archive: Any) -> PreviewImage | None:
     return PreviewImage("image/png", "png", bytes(data), int(width), int(height))
 
 
-def _convert_body(record: BodyRecord, model: Any, entity: Any) -> None:
+def _stored_faces(model: Any, body: Any) -> list[Any] | None:
+    """The faces of a body as its lumps and shells list them.
+
+    ``None`` when a shell keeps faces in subshells, which this does not walk,
+    or when a record of the chain is not decoded.
+    """
+    from cq_acis import FaceEntity, LumpEntity, ShellEntity
+
+    def chain(first: Any, kind: type, follow: str) -> list[Any] | None:
+        found: list[Any] = []
+        seen: set[int] = set()
+        reference = first
+        while not reference.is_null and reference.index not in seen:
+            seen.add(reference.index)
+            try:
+                entity = model.entities[reference.index]
+            except IndexError:
+                return None
+            if not isinstance(entity, kind):
+                return None
+            found.append(entity)
+            reference = getattr(entity, follow)
+        return found
+
+    faces: list[Any] = []
+    lumps = chain(body.lump, LumpEntity, "next_lump")
+    if lumps is None:
+        return None
+    for lump in lumps:
+        shells = chain(lump.shell, ShellEntity, "next_shell")
+        if shells is None:
+            return None
+        for shell in shells:
+            if not shell.subshell.is_null:
+                return None
+            found = chain(shell.face, FaceEntity, "next_face")
+            if found is None:
+                return None
+            faces.extend(found)
+    return faces
+
+
+def _face_positions(shape: Any, source: Any) -> dict[int, int]:
+    """Map the faces of a compound of faces to their stored faces, by order."""
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp, TopExp_Explorer
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+
+    indexed = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(shape, TopAbs_FACE, indexed)
+    positions: dict[int, int] = {}
+    explorer = TopExp_Explorer(shape, TopAbs_FACE)
+    order = 0
+    while explorer.More() and order < len(source):
+        position = indexed.FindIndex(explorer.Current())
+        if position and position not in positions:
+            positions[position] = int(source[order])
+        order += 1
+        explorer.Next()
+    return positions
+
+
+def _measure(record: BodyRecord, shape: Any) -> None:
+    box = shape.BoundingBox()
+    record.shape = shape.wrapped
+    record.face_count = len(shape.Faces())
+    record.area_mm2 = float(shape.Area())
+    record.bounds = (
+        (float(box.xmin), float(box.ymin), float(box.zmin)),
+        (float(box.xmax), float(box.ymax), float(box.zmax)),
+    )
+
+
+def _face_keys(record: BodyRecord, model: Any, positions: dict[int, int]) -> None:
+    """Keep the appearance key of the faces of a shape that carry one.
+
+    ``positions`` maps the ``TopExp.MapShapes`` index of a face to the entity
+    index of its stored face.
+    """
+    if not record.face_palette:
+        return
+    for position, face_index in positions.items():
+        key = _face_appearance_key(model, face_index)
+        if key is not None:
+            record.face_keys[int(position)] = key
+
+
+def _fail(record: BodyRecord, exc: BaseException) -> None:
+    """Keep why a body has no shape."""
+    code = str(getattr(exc, "code", "") or "geometry.conversion_failed")
+    record.shape = None
+    record.status = "unsupported" if code.endswith("unsupported") else "failed"
+    record.code = code
+    record.reason = _short(exc)
+
+
+def _convert_solid(record: BodyRecord, model: Any, entity: Any) -> bool:
+    """Convert one body as a solid; return whether its faces are still to try.
+
+    The body is done when it is converted or has no shape for good. A surface
+    body of the design is done too: its faces are built here. A body that did
+    not close keeps the outcome of the attempt (``solid_code``, ``reason``)
+    for :func:`_convert_faces`; the error itself is not kept, because it
+    holds on to the converter and the shapes of the attempt.
+    """
     from cq_acis import BodyEntity, CadQueryConversionError, CadQueryConverter
 
     try:
@@ -398,57 +532,105 @@ def _convert_body(record: BodyRecord, model: Any, entity: Any) -> None:
             raise CadQueryConversionError(
                 "the ASM body has not been decoded", code="geometry.body_unsupported"
             )
+        faces = _stored_faces(model, entity)
+        record.stored_faces = 0 if faces is None else len(faces)
+        # A surface body of the design stores its faces as two-sided.
+        if faces and all(bool(face.double_sided) for face in faces):
+            _convert_faces(record, model, entity)
+            return False
         # One converter per body keeps a failed attempt from leaking OCCT
         # caches into another body's result.
         converter = CadQueryConverter(model, backend="occt")
-        shape = converter.convert_body(entity)
-        volume = float(shape.Volume())
-        if (
-            not shape.isValid()
-            or not shape.Solids()
-            or not math.isfinite(volume)
-            or volume <= 0.0
-        ):
-            raise CadQueryConversionError(
-                "invalid or non-positive solid", code="geometry.body_invalid"
-            )
-        box = shape.BoundingBox()
-        record.shape = shape.wrapped
+        try:
+            shape = converter.convert_body(entity)
+            volume = float(shape.Volume())
+            if (
+                not shape.isValid()
+                or not shape.Solids()
+                or not math.isfinite(volume)
+                or volume <= 0.0
+            ):
+                raise CadQueryConversionError(
+                    "invalid or non-positive solid", code="geometry.body_invalid"
+                )
+        except CadQueryConversionError as exc:
+            _fail(record, exc)
+            record.solid_code = record.code
+            # A cq-acis that only builds solids has nothing more to try.
+            return hasattr(converter, "convert_body_faces")
+        _measure(record, shape)
         record.status = "converted"
         record.code = None
         record.reason = None
-        record.face_count = len(shape.Faces())
         record.volume_mm3 = volume
-        record.area_mm2 = float(shape.Area())
-        record.bounds = (
-            (float(box.xmin), float(box.ymin), float(box.zmin)),
-            (float(box.xmax), float(box.ymax), float(box.zmax)),
-        )
         record.approximations = tuple(
             dict(item) for item in getattr(converter, "approximations", ())
         )
         source_faces = getattr(converter, "source_faces", None)
-        if record.face_palette and source_faces is not None:
-            for position, face_index in source_faces(shape).items():
-                key = _face_appearance_key(model, face_index)
-                if key is not None:
-                    record.face_keys[int(position)] = key
+        if source_faces is not None:
+            _face_keys(record, model, dict(source_faces(shape)))
     except ImportError:
         raise
     except CadQueryConversionError as exc:
-        code = str(getattr(exc, "code", "") or "geometry.conversion_failed")
-        if code in _SHEET_CODES:
-            record.status = "sheet"
-        elif code.endswith("unsupported"):
-            record.status = "unsupported"
-        else:
-            record.status = "failed"
-        record.code = code
-        record.reason = _short(exc)
+        _fail(record, exc)
     except Exception as exc:  # noqa: BLE001 - an OCCT failure is reported per body
-        record.status = "failed"
-        record.code = "geometry.conversion_failed"
-        record.reason = _short(f"{type(exc).__name__}: {exc}")
+        _fail(record, RuntimeError(f"{type(exc).__name__}: {exc}"))
+    return False
+
+
+def _convert_faces(record: BodyRecord, model: Any, entity: Any) -> None:
+    """Show a body by its faces: a surface body, or one that did not close.
+
+    A body that did not close carries the outcome of the attempt to convert
+    it as a solid (``solid_code``); a surface body of the design has none. The
+    faces are built afresh, so a face the failed attempt left half repaired is
+    not reused. A body of which no face can be built keeps the outcome of that
+    attempt.
+    """
+    from cq_acis import CadQueryConversionError, CadQueryConverter
+
+    first_code, first_reason = record.solid_code, record.reason
+    try:
+        converter = CadQueryConverter(model, backend="occt")
+        try:
+            result = converter.convert_body_faces(entity)
+        except CadQueryConversionError as exc:
+            if first_code is None:
+                _fail(record, exc)
+            return
+        shape = result.shape
+        _measure(record, shape)
+        record.missing_faces = len(result.failures)
+        record.missing_reasons = dict(
+            Counter(
+                str(getattr(error, "code", "") or "geometry.face_failed")
+                for _, error in result.failures
+            )
+        )
+        if record.stored_faces < record.face_count + record.missing_faces:
+            record.stored_faces = record.face_count + record.missing_faces
+        if first_code is None or (not result.failures and first_code in _SHEET_CODES):
+            record.status = "sheet"
+        else:
+            record.status = "faces"
+        if first_code is not None:
+            record.code = first_code
+            record.reason = first_reason
+        elif result.failures:
+            _, error = result.failures[0]
+            record.code = str(getattr(error, "code", "") or "geometry.face_failed")
+            record.reason = _short(error)
+        else:
+            record.code = None
+            record.reason = None
+        record.approximations = tuple(
+            dict(item) for item in getattr(converter, "approximations", ())
+        )
+        _face_keys(record, model, _face_positions(shape.wrapped, result.faces))
+    except ImportError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - an OCCT failure is reported per body
+        _fail(record, RuntimeError(f"{type(exc).__name__}: {exc}"))
 
 
 def _shown_bodies(assembly: Any) -> dict[BodyKey, BodyRecord]:
@@ -494,10 +676,42 @@ def _shown_bodies(assembly: Any) -> dict[BodyKey, BodyRecord]:
     return records
 
 
-def _convert(archive: Any, assembly: Any) -> dict[BodyKey, BodyRecord]:
-    """Convert every shown body once. Raises ``ImportError`` without a kernel."""
-    from cq_acis import BodyEntity, RawEntity, parse_sab_model
+def _blob_bodies(model: Any) -> Any:
+    """How a blob finds the body of a key: by entity ID, else by position."""
+    from cq_acis import BodyEntity, RawEntity
 
+    stored = [
+        entity
+        for entity in model.entities
+        if isinstance(entity, BodyEntity)
+        or (isinstance(entity, RawEntity) and entity.type_name == "body")
+    ]
+    # A blob that does not number its entities is addressed by position.
+    positional = all(entity.entity_id in (None, -1) for entity in stored)
+    numbered: dict[Any, Any] = {}
+    for entity in stored:
+        numbered.setdefault(entity.entity_id, entity)
+
+    def find(key: int) -> Any | None:
+        if positional:
+            return stored[key] if 0 <= key < len(stored) else None
+        return numbered.get(key)
+
+    return find
+
+
+def _convert(
+    archive: Any, assembly: Any, *, faces_seconds: float | None = None
+) -> dict[BodyKey, BodyRecord]:
+    """Convert every shown body once. Raises ``ImportError`` without a kernel.
+
+    Every body is first converted as a solid. The bodies that did not close
+    are then shown by their faces, the ones with the fewest faces first, while
+    ``faces_seconds`` since the start allow it (see :func:`read_source`).
+    """
+    from cq_acis import parse_sab_model
+
+    started = time.perf_counter()
     records = _shown_bodies(assembly)
     by_blob: dict[tuple[str, str], list[BodyRecord]] = {}
     for record in records.values():
@@ -507,17 +721,29 @@ def _convert(archive: Any, assembly: Any) -> dict[BodyKey, BodyRecord]:
             )
     package = str(archive.kind) == "f3z"
     owners: dict[str, Any] = {}
+
+    def load(document_id: str, member: str) -> Any:
+        owner = owners.get(document_id)
+        if owner is None:
+            owner = (
+                archive.open_document(document_id, strict=False) if package else archive
+            )
+            owners[document_id] = owner
+        model = parse_sab_model(owner.read_member(member), source_id=member)
+        # The ASM header does not give the unit; a Fusion design is in centimetres.
+        return dataclasses.replace(
+            model,
+            metadata=dataclasses.replace(model.metadata, units_mm=SOURCE_TO_TARGET),
+        )
+
+    # What a face has cost so far, to tell whether the faces of a body that
+    # did not close can be built in the time that is left.
+    spent_seconds = 0.0
+    spent_faces = 0
+    pending: dict[tuple[str, str], list[BodyRecord]] = {}
     for (document_id, member), wanted in by_blob.items():
         try:
-            owner = owners.get(document_id)
-            if owner is None:
-                owner = (
-                    archive.open_document(document_id, strict=False)
-                    if package
-                    else archive
-                )
-                owners[document_id] = owner
-            model = parse_sab_model(owner.read_member(member), source_id=member)
+            model = load(document_id, member)
         except ImportError:
             raise
         except Exception as exc:  # noqa: BLE001 - the blob fails for all its bodies
@@ -526,33 +752,67 @@ def _convert(archive: Any, assembly: Any) -> dict[BodyKey, BodyRecord]:
                 record.code = "fusion.blob_unreadable"
                 record.reason = _short(f"{type(exc).__name__}: {exc}")
             continue
-        # The ASM header does not give the unit; a Fusion design is in centimetres.
-        model = dataclasses.replace(
-            model,
-            metadata=dataclasses.replace(model.metadata, units_mm=SOURCE_TO_TARGET),
-        )
-        stored = [
-            entity
-            for entity in model.entities
-            if isinstance(entity, BodyEntity)
-            or (isinstance(entity, RawEntity) and entity.type_name == "body")
-        ]
-        # A blob that does not number its entities is addressed by position.
-        positional = all(entity.entity_id in (None, -1) for entity in stored)
-        numbered: dict[Any, Any] = {}
-        for entity in stored:
-            numbered.setdefault(entity.entity_id, entity)
+        find = _blob_bodies(model)
         for record in wanted:
-            key = int(record.blob_key)  # type: ignore[arg-type]
-            if positional:
-                entity = stored[key] if 0 <= key < len(stored) else None
-            else:
-                entity = numbered.get(key)
+            entity = find(int(record.blob_key))  # type: ignore[arg-type]
             if entity is None:
                 record.code = "fusion.body_key_missing"
-                record.reason = f"the ASM blob holds no body for key {key}"
+                record.reason = f"the ASM blob holds no body for key {record.blob_key}"
                 continue
-            _convert_body(record, model, entity)
+            began = time.perf_counter()
+            if _convert_solid(record, model, entity):
+                pending.setdefault((document_id, member), []).append(record)
+            elif record.shape is not None:
+                spent_seconds += time.perf_counter() - began
+                spent_faces += max(record.stored_faces, record.face_count, 1)
+
+    # The blobs with the fewest faces to build come first, so that one heavy
+    # body does not take the time of many light ones.
+    out_of_time = False
+    for key in sorted(
+        pending, key=lambda item: sum(max(r.stored_faces, 1) for r in pending[item])
+    ):
+        waiting = sorted(pending[key], key=lambda item: (item.stored_faces, item.index))
+        find = None
+        for record in waiting:
+            reason = None
+            if faces_seconds is not None:
+                left = faces_seconds - (time.perf_counter() - started)
+                if out_of_time or left <= 0.0:
+                    out_of_time = True
+                    reason = "not started within the time allowed"
+                elif spent_faces >= _ESTIMATE_MIN_FACES:
+                    expected = (
+                        _ESTIMATE_MARGIN
+                        * spent_seconds
+                        / spent_faces
+                        * max(record.stored_faces, 1)
+                    )
+                    if expected > left:
+                        reason = "not expected to end within the time allowed"
+            if reason is not None:
+                record.status = "skipped"
+                record.code = "fusion.time_limit"
+                record.reason = (
+                    f"the body did not close into a solid; its faces were {reason}"
+                )
+                continue
+            if find is None:
+                try:
+                    model = load(*key)
+                except ImportError:
+                    raise
+                except Exception:  # noqa: BLE001 - the bodies keep the first outcome
+                    break
+                find = _blob_bodies(model)
+            entity = find(int(record.blob_key))  # type: ignore[arg-type]
+            if entity is None:
+                continue
+            began = time.perf_counter()
+            _convert_faces(record, model, entity)
+            if record.shape is not None:
+                spent_seconds += time.perf_counter() - began
+                spent_faces += max(record.stored_faces, record.face_count, 1)
     return records
 
 
@@ -561,6 +821,7 @@ def read_source(
     *,
     limits: Any | None = None,
     convert: bool = True,
+    faces_seconds: float | None = None,
 ) -> FusionSource:
     """Read one Fusion archive and (optionally) convert its shown bodies to OCCT.
 
@@ -568,7 +829,21 @@ def read_source(
     file buildf3d cannot read and a missing geometry kernel are kept on the
     result (``read_error``, ``kernel_missing``); only a path that is not a ZIP
     archive raises.
+
+    ``faces_seconds`` bounds the extra work for bodies that do not close into
+    a solid. Their faces are built after every body has been tried as a
+    solid. Counting from the start of the conversion, the faces of a body are
+    not started once that many seconds have passed, nor when they are not
+    expected to be built within them, judging by twice the time the faces
+    converted so far have taken per face (once a hundred faces have been
+    converted); the body is then reported as skipped. One body is never
+    interrupted, and the solids are converted whatever the time. ``None``
+    builds the faces of every such body.
     """
+    if faces_seconds is not None and not (
+        math.isfinite(faces_seconds) and faces_seconds > 0.0
+    ):
+        raise ValueError("faces_seconds must be a positive finite number")
     source_path = Path(path)
     if not source_path.is_file():
         raise FusionReadError(f"Fusion source is not a file: {source_path}")
@@ -608,7 +883,7 @@ def read_source(
         started = time.perf_counter()
         if convert:
             try:
-                bodies = _convert(archive, assembly)
+                bodies = _convert(archive, assembly, faces_seconds=faces_seconds)
             except ImportError:
                 kernel_missing = True
                 bodies = _shown_bodies(assembly)
@@ -874,15 +1149,20 @@ class FusionImporter:
     """Importer for Autodesk Fusion designs (``.f3d``, ``.f3z``).
 
     ``limits`` is a ``buildf3d.Limits`` that tightens the reader's ceilings.
-    The adapter needs ``buildf3d`` and ``cq-acis[occt]``, which the
-    distribution requires on Python 3.11 and later.
+    ``faces_seconds`` bounds the time in which the faces of bodies that do not
+    close into a solid are built (see :func:`read_source`). The adapter needs
+    ``buildf3d`` and ``cq-acis[occt]``, which the distribution requires on
+    Python 3.11 and later.
     """
 
     format_name = "f3d"
     suffixes = frozenset({".f3d", ".f3z"})
 
-    def __init__(self, *, limits: Any | None = None) -> None:
+    def __init__(
+        self, *, limits: Any | None = None, faces_seconds: float | None = None
+    ) -> None:
         self.limits = limits
+        self.faces_seconds = faces_seconds
 
     @property
     def accepted_suffixes(self) -> frozenset[str]:
@@ -919,7 +1199,7 @@ class FusionImporter:
                 f"{ADAPTER_NAME} supports IR {CURRENT_IR_VERSION}, "
                 f"not {options.ir_version}"
             )
-        source = read_source(path, limits=self.limits)
+        source = read_source(path, limits=self.limits, faces_seconds=self.faces_seconds)
         return map_source(source, options=options, resources=resources)
 
 
@@ -945,11 +1225,17 @@ def map_source(
     diagnostics: list[ImportDiagnostic] = []
     assembly = source.assembly
     classification = classify(source)
+    # Every body with a shape: the solids, and the bodies shown by their faces.
     converted = classification.converted
+    solids = [body for body in converted if body.solid]
     sheets = classification.with_status("sheet")
+    faces_only = classification.with_status("faces")
+    incomplete = [body for body in converted if body.missing_faces]
+    missing_faces = sum(body.missing_faces for body in incomplete)
     skipped_canvases = [c for c in source.canvases.values() if c.reason is not None]
     unsupported = classification.with_status("unsupported")
     failed = classification.with_status("failed")
+    skipped = classification.with_status("skipped")
     missing = classification.with_status("missing")
     thumbnail = source.thumbnail
     tree = instances(source)
@@ -1456,6 +1742,7 @@ def map_source(
                         metadata={
                             "status": body.status,
                             "stored_fits": len(body.approximations),
+                            "missing_faces": body.missing_faces,
                         },
                     ),
                     source=source_ref,
@@ -1486,6 +1773,8 @@ def map_source(
                     "fusion_body_id": body.body_id,
                     "status": body.status,
                     "faces": body.face_count,
+                    "stored_faces": body.stored_faces,
+                    "missing_faces": body.missing_faces,
                     "volume_mm3": body.volume_mm3,
                     "area_mm2": body.area_mm2,
                     "stored_fits": len(body.approximations),
@@ -1601,7 +1890,8 @@ def map_source(
                 ),
                 source_id,
                 {
-                    "bodies_converted": len(converted),
+                    "bodies_converted": len(solids),
+                    "bodies_shown": len(converted),
                     "bodies_with_stored_fits": sum(not b.exact for b in converted),
                 },
             )
@@ -1764,13 +2054,87 @@ def map_source(
             _diagnostic(
                 "FUSION_BODY_SHEET",
                 "info",
-                "skipped",
+                "preserved",
                 (
-                    f"{len(sheets)} bodies are faces that do not close a volume "
-                    "(surface bodies) and are left out."
+                    f"{len(sheets)} bodies are faces that enclose no volume "
+                    "(surface bodies) and are shown by their faces."
                 ),
                 source_id,
-                {"bodies": len(sheets)},
+                {
+                    "bodies": len(sheets),
+                    "faces": sum(body.face_count for body in sheets),
+                    "indices": [body.index for body in sheets[:50]],
+                },
+            )
+        )
+    if faces_only:
+        diagnostics.append(
+            _diagnostic(
+                "FUSION_BODY_FACES_ONLY",
+                "warning",
+                "approximated",
+                (
+                    f"{len(faces_only)} of {len(classification.bodies)} bodies did not "
+                    "close into a solid and are shown by the faces that could be built."
+                ),
+                source_id,
+                {
+                    "bodies": len(faces_only),
+                    "faces": sum(body.face_count for body in faces_only),
+                    "missing_faces": sum(body.missing_faces for body in faces_only),
+                    "reasons": dict(
+                        Counter(
+                            body.reason_key or "unknown" for body in faces_only
+                        ).most_common(12)
+                    ),
+                    "indices": [body.index for body in faces_only[:50]],
+                },
+            )
+        )
+    if incomplete:
+        missing_reasons: Counter[str] = Counter()
+        for body in incomplete:
+            missing_reasons.update(body.missing_reasons)
+        diagnostics.append(
+            _diagnostic(
+                "FUSION_FACES_MISSING",
+                "warning",
+                "skipped",
+                (
+                    f"{missing_faces} faces of {len(incomplete)} bodies could not be "
+                    "built and are left out."
+                ),
+                source_id,
+                {
+                    "faces": missing_faces,
+                    "bodies": len(incomplete),
+                    "reasons": dict(missing_reasons.most_common(12)),
+                    "indices": [body.index for body in incomplete[:50]],
+                },
+            )
+        )
+    if skipped:
+        diagnostics.append(
+            _diagnostic(
+                "FUSION_BODY_SKIPPED",
+                "warning",
+                "skipped",
+                (
+                    f"{len(skipped)} of {len(classification.bodies)} bodies did not "
+                    "close into a solid and are left out: their faces were not built "
+                    "within the time allowed."
+                ),
+                source_id,
+                {
+                    "bodies": len(skipped),
+                    "stored_faces": sum(body.stored_faces for body in skipped),
+                    "reasons": dict(
+                        Counter(
+                            body.solid_code or "unknown" for body in skipped
+                        ).most_common(12)
+                    ),
+                    "indices": [body.index for body in skipped[:50]],
+                },
             )
         )
     if missing and not source.kernel_missing:
@@ -1941,12 +2305,21 @@ def map_source(
         "coloured_faces": coloured_faces,
         "bodies_with_face_colours": bodies_with_face_colours,
         "bodies": len(classification.bodies),
-        "bodies_converted": len(converted),
+        "bodies_shown": len(converted),
+        "bodies_converted": len(solids),
+        "bodies_sheet": len(sheets),
+        "bodies_faces_only": len(faces_only),
+        # The name of ``bodies_sheet`` up to 0.1.2, when such bodies were left out.
         "bodies_open_shell": len(sheets),
         "bodies_unsupported": len(unsupported),
         "bodies_failed": len(failed),
+        "bodies_skipped": len(skipped),
         "bodies_missing": len(missing),
         "unsupported_reasons": dict(classification.unsupported_reasons),
+        "faces_only_reasons": dict(
+            Counter(body.reason_key or "unknown" for body in faces_only)
+        ),
+        "missing_faces": missing_faces,
         "design_issues": dict(issue_codes),
         "approximated_curves": approximated_curves,
         "approximated_surfaces": approximated_surfaces,
