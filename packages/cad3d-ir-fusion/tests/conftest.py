@@ -56,6 +56,12 @@ def tray_path(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
+def stand_path(tmp_path: Path) -> Path:
+    """The tray as a design that is modelled Y up."""
+    return _copy(tmp_path, "stand.f3d")
+
+
+@pytest.fixture
 def frame_path(tmp_path: Path) -> Path:
     """A design that places the tray as a linked design."""
     return _copy(tmp_path, "frame.f3z")
@@ -184,11 +190,14 @@ def stand_in_source(
     kernel_missing: bool = False,
     thumbnail: bool = False,
     kind: str = "f3d",
+    directions: tuple[Any, Any] | None = None,
 ) -> FusionSource:
     """A :class:`FusionSource` over stand-in buildf3d objects.
 
     ``components`` maps a component to its occurrence and body IDs; by default
-    every placed component is a part with one body.
+    every placed component is a part with one body. ``directions`` are the up
+    and front directions of the design; without them the design has none, as
+    one read by buildf3d before 0.5.
     """
     path = tmp_path / f"stand-in.{kind}"
     path.write_bytes(b"stand-in")
@@ -208,6 +217,8 @@ def stand_in_source(
         ],
         bodies=[],
     )
+    if directions is not None:
+        design.up_direction, design.front_direction = directions
     assembly = SimpleNamespace(
         status=status,
         issues=[note(item) for item in issues],

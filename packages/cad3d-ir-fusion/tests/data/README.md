@@ -1,6 +1,6 @@
 # Test data
 
-`tray.f3d`, `frame.f3z`, `board.f3d` and `rack.f3z` were assembled by
+`tray.f3d`, `frame.f3z`, `board.f3d`, `rack.f3z` and `stand.f3d` were assembled by
 `make_fixtures.py` from the documented layouts, with the fixture builders buildf3d ships with its tests,
 and hold ASM bodies written by cq-acis's analytic authoring from CadQuery
 solids; no file produced by Autodesk Fusion is committed.
@@ -27,6 +27,9 @@ solids; no file produced by Autodesk Fusion is committed.
   face (4 x 4 mm, opacity 0.5).
 - `rack.f3z`: a root design `Rack` without canvases that places the board as
   its linked design, 50 mm above its plate.
+- `stand.f3d`: the tray, named `Stand`, with the record of its named views:
+  up is +Y and the front view looks along -Z, as in a design modelled Y up.
+  The bodies are those of the tray, at the same coordinates.
 
 The script writes the same bytes on every run except for one timestamp in
 the material library of each document, so only new fixtures need to be

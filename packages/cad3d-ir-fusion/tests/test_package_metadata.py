@@ -23,9 +23,10 @@ def test_adapter_depends_on_core_step_and_the_readers_only_in_this_direction() -
     )
     dependencies = adapter["project"]["dependencies"]
     assert any(item.startswith("cad3d-ir>=") for item in dependencies)
-    assert any(item.startswith("cad3d-ir-step>=0.4.3") for item in dependencies)
-    # Canvases arrive with buildf3d 0.4.
-    assert any(item.startswith("buildf3d>=0.4") for item in dependencies)
+    # The glTF helpers write a model that is Y up from cad3d-ir-step 0.4.7.
+    assert any(item.startswith("cad3d-ir-step>=0.4.7") for item in dependencies)
+    # The directions of the named views arrive with buildf3d 0.5.
+    assert any(item.startswith("buildf3d>=0.5") for item in dependencies)
     # The OCCT extra only: the adapter must not pull CadQuery in. The faces of
     # a body that does not close arrive with cq-acis 0.4.7.
     assert any(item.startswith("cq-acis[occt]>=0.4.8") for item in dependencies)

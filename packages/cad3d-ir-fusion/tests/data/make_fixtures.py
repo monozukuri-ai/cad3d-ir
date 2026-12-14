@@ -223,13 +223,19 @@ def blobs() -> dict[str, bytes]:
 
 
 def tray(
-    d: Any, *, name: str = "Tray", link: bool = False, pictured: bool = False
+    d: Any,
+    *,
+    name: str = "Tray",
+    link: bool = False,
+    pictured: bool = False,
+    upright: bool = False,
 ) -> Any:
     """A plate with three pegs: one posed by its table, one hidden, one stored.
 
     Lengths are centimetres, as in a Fusion design. With ``link`` the root also
     places the root component of a linked design 5 cm above the plate. With
     ``pictured`` the plate and the peg carry canvases; see :func:`artwork`.
+    With ``upright`` the design says that it is modelled Y up.
 
     The plate has an appearance of its own. The peg shows its material, with
     another appearance on its top face, and the third peg has an appearance
@@ -301,6 +307,11 @@ def tray(
     s.add(d.OTHER_TYPE, d.R_OTHER, b"not decoded")
     if pictured:
         artwork(d, s)
+    if upright:
+        s.versions[d.VIEW_SETTINGS] = 18
+        s.add(d.OTHER_TYPE, d.SETTINGS_OWNER, b"owner")
+        settings = d.view_settings(*d.Y_UP)
+        s.add(d.VIEW_SETTINGS, d.SETTINGS, settings, name="AssetSettings")
     return s
 
 
@@ -349,6 +360,8 @@ def main(argv: list[str]) -> int:
                 "part.f3d": {**board, "design_guid": LINKED},
             }
         ),
+        # The tray as a design that is modelled Y up.
+        "stand.f3d": document(**streams(tray(d, name="Stand", upright=True))),
     }
     for name, data in written.items():
         (HERE / name).write_bytes(data)

@@ -39,7 +39,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from cad3d_ir import validate_package
 from cad3d_ir.constants import CURRENT_IR_VERSION
@@ -87,7 +87,7 @@ from cad3d_ir_fusion.errors import (
 from .pictures import ImageInfo, image_info, image_problem
 
 ADAPTER_NAME = "cad3d-ir-fusion"
-ADAPTER_VERSION = "0.1.3"
+ADAPTER_VERSION = "0.1.4"
 SOURCE_FORMATS = ("f3d", "f3z")
 BREP_MEDIA_TYPE = "application/vnd.opencascade.brep"
 BREP_ENCODING = "occt-brep-ascii-v1"
@@ -96,6 +96,9 @@ SIGNATURE = b"PK\x03\x04"
 SOURCE_UNIT = "cm"
 TARGET_UNIT = "mm"
 SOURCE_TO_TARGET = 10.0
+#: Up direction and viewing direction of the front view of a design that is
+#: modelled Y up.
+Y_UP = ((0.0, 1.0, 0.0), (0.0, 0.0, -1.0))
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -387,6 +390,43 @@ class FusionSource:
     def status(self) -> str | None:
         """buildf3d's status of the assembly: ``complete``, ``partial``, ..."""
         return None if self.assembly is None else str(self.assembly.status)
+
+    def _root_direction(self, name: str) -> tuple[float, float, float] | None:
+        # buildf3d before 0.5 does not read the directions of the named views.
+        if self.assembly is None:
+            return None
+        documents = list(self.assembly.documents)
+        root_id = getattr(self.assembly, "root_document_id", None)
+        if root_id is not None:
+            documents = [item for item in documents if item.id == root_id]
+        if len(documents) != 1:
+            return None
+        found = getattr(documents[0].design, name, None)
+        if found is None or len(found) != 3:
+            return None
+        return (float(found[0]), float(found[1]), float(found[2]))
+
+    @property
+    def up_direction(self) -> tuple[float, float, float] | None:
+        """Direction that points up in the named views of the root design."""
+        return self._root_direction("up_direction")
+
+    @property
+    def front_direction(self) -> tuple[float, float, float] | None:
+        """Direction in which the front view of the root design looks."""
+        return self._root_direction("front_direction")
+
+    @property
+    def up_axis(self) -> Literal["z", "y"]:
+        """``y`` for a design modelled Y up, as Fusion sets one up; else ``z``.
+
+        A design modelled Y up has its top at +Y and its front view looking
+        along -Z. Any other pair of directions, and a design whose directions
+        were not read, counts as Z up, the convention of the package.
+        """
+        if self.up_direction == Y_UP[0] and self.front_direction == Y_UP[1]:
+            return "y"
+        return "z"
 
     @property
     def issues(self) -> list[tuple[str, str, str]]:
@@ -1569,6 +1609,9 @@ def map_source(
             root_name=root_name,
             body_colours=body_colours,
             face_colours=face_colours,
+            # A design modelled Y up is shown as Fusion shows it: its root is
+            # not turned. The coordinates stay those of the design.
+            up_axis=source.up_axis,
             root_extras={
                 "cad3d_ir_fusion": {
                     "source_format": source_format,
@@ -2286,10 +2329,14 @@ def map_source(
     if options.validate:
         validate_package(package)
 
+    up_direction, front_direction = source.up_direction, source.front_direction
     statistics: dict[str, Any] = {
         "source_byte_length": source.byte_length,
         "source_format": source_format,
         "design_status": source.status,
+        "up_axis": source.up_axis,
+        "up_direction": None if up_direction is None else list(up_direction),
+        "front_direction": None if front_direction is None else list(front_direction),
         "read_failed": source.read_error is not None,
         "kernel_missing": source.kernel_missing,
         "documents": len({node.document_id for node in tree}),

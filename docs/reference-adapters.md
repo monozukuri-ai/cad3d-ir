@@ -218,6 +218,14 @@ package (`.f3z`) to the IR through
   are counted (`FUSION_FACES_MISSING`). The faces of such bodies are built
   after every body has been tried as a solid, and `faces_seconds` bounds that
   pass (`FUSION_BODY_SKIPPED`).
+- A design that is modelled Y up is shown the way Fusion shows it. buildf3d
+  reads the up direction and the front direction of the named views of the
+  root design; when they are +Y and -Z, the root of the visualization GLB
+  does not turn the model (`extras.cad3d_ir.source_up_axis` is `y`), where
+  the root of every other design turns Z up to the Y up of glTF. The
+  coordinates of the package, of the GLB below its root, of the BREP
+  resources and of the STEP file are those of the design in both cases.
+  `statistics` carries `up_axis`, `up_direction` and `front_direction`.
 - Bodies without a shape stay out of the package and are counted by outcome:
   geometry the converter does not build (`FUSION_BODY_UNSUPPORTED`), failures
   (`FUSION_BODY_FAILED`) and bodies without a readable ASM body

@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+### cad3d-ir-fusion 0.1.4
+
+- A design that is modelled Y up is shown the way Fusion shows it. The root of
+  the GLB no longer turns such a design as if it were Z up
+  (`extras.cad3d_ir.source_up_axis` is `y`). The coordinates of the package,
+  of the GLB below its root, of the BREP resources and of the STEP file are
+  those of the design, as before.
+- `FusionSource.up_direction` and `front_direction` give the directions of the
+  named views of the root design, `FusionSource.up_axis` is `y` for a design
+  modelled Y up (up +Y, front view along -Z) and `z` otherwise, and
+  `statistics` carries the three (`up_axis`, `up_direction`,
+  `front_direction`). A design with other directions, or one whose directions
+  are not read, counts as Z up.
+- Requires buildf3d 0.5, which reads these directions, and cad3d-ir-step
+  0.4.7.
+
+### cad3d-ir-step 0.4.7
+
+- `cad3d_ir_step.shapes.build_glb(..., up_axis="y")` writes a model that is
+  Y up: the root of the GLB scales it and does not turn it. The default,
+  `"z"`, is the behaviour so far.
+
+### cad3d-ir-inventor 0.1.2
+
+- `cad3d_ir_inventor.__version__` and the `adapter_version` of the package
+  give the version of the distribution. 0.1.1, which moved the adapter to
+  `inventor-kit>=0.11`, still gave 0.1.0. Nothing else changes.
+
 ### cad3d-ir-fusion 0.1.3
 
 - A body that does not close into a solid is shown by its faces instead of

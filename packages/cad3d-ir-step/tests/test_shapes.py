@@ -71,6 +71,34 @@ def test_build_glb_shares_one_mesh_between_placements() -> None:
     assert len(gltf["meshes"]) == 1
 
 
+def test_build_glb_keeps_a_model_that_is_y_up_as_it_is() -> None:
+    from cad3d_ir.mesh import read_glb
+
+    box = BRepPrimAPI_MakeBox(10.0, 20.0, 30.0).Shape()
+    nodes = [GlbNode("part", None, SHIFT, "box")]
+    turned = _build(nodes, {"box": box})
+    upright = _build(nodes, {"box": box}, up_axis="y")
+    assert validate_glb_bytes(upright.payload).valid
+    # The root of a Z-up model turns it; the root of a Y-up model only scales.
+    root_z, root_y = (_json_chunk(r.payload)["nodes"][0] for r in (turned, upright))
+    assert root_z["extras"]["cad3d_ir"]["source_up_axis"] == "z"
+    assert root_y["extras"]["cad3d_ir"]["source_up_axis"] == "y"
+    assert root_z["matrix"][5] == 0.0 and root_z["matrix"][6] == pytest.approx(-0.001)
+    assert root_y["matrix"] == pytest.approx(
+        [0.001, 0, 0, 0, 0, 0.001, 0, 0, 0, 0, 0.001, 0, 0, 0, 0, 1]
+    )
+    # The model coordinates are the same either way.
+    assert upright.placed_bounds == turned.placed_bounds
+    assert upright.triangle_count == turned.triangle_count
+    scene_z, scene_y = read_glb(turned.payload), read_glb(upright.payload)
+    assert (scene_z.up_axis, scene_y.up_axis) == ("z", "y")
+    bounds_z, bounds_y = scene_z.bounds(), scene_y.bounds()
+    assert bounds_z is not None and bounds_y is not None
+    assert bounds_y[0] == pytest.approx(bounds_z[0], abs=1e-3)
+    assert bounds_y[1] == pytest.approx(bounds_z[1], abs=1e-3)
+    assert bounds_y[1] == pytest.approx((110.0, 20.0, 30.0), abs=1e-3)
+
+
 def test_build_glb_writes_one_material_per_colour_and_reports_failures() -> None:
     from OCP.TopoDS import TopoDS_Compound
 

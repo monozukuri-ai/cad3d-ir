@@ -25,7 +25,7 @@ def test_adapter_depends_on_core_step_and_inventor_kit_only_in_this_direction() 
     assert any(item.startswith("cad3d-ir>=") for item in dependencies)
     assert any(item.startswith("cad3d-ir-step>=0.4.3") for item in dependencies)
     # The OCCT extra only: the adapter must not pull CadQuery in.
-    assert any(item.startswith("inventor-kit[occt]>=0.10") for item in dependencies)
+    assert any(item.startswith("inventor-kit[occt]>=0.11") for item in dependencies)
     assert all("cadquery]" not in item for item in dependencies)
     assert all("inventor" not in item for item in core["project"]["dependencies"])
     assert adapter["project"]["license"] == "PolyForm-Noncommercial-1.0.0"

@@ -11,7 +11,7 @@ import os
 import tempfile
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from cad3d_ir.mesh import GlbBuilder
 
@@ -261,6 +261,7 @@ def build_glb(
     root_extras: dict[str, Any] | None = None,
     body_colours: dict[str, Rgba] | None = None,
     face_colours: dict[str, dict[int, Rgba]] | None = None,
+    up_axis: Literal["z", "y"] = "z",
 ) -> GlbResult:
     """Tessellate each body once and place the nodes of the tree.
 
@@ -268,12 +269,16 @@ def build_glb(
     sequence; ``shapes`` maps a body key to its shape. ``body_colours`` gives
     the colour of a body's faces, ``face_colours`` the colour of single faces
     by their ``TopExp::MapShapes`` index; one material is written per colour.
+    ``up_axis`` is the axis of the model that points up: the root of the glTF
+    turns a ``"z"`` model to the Y-up of glTF and leaves a ``"y"`` model as it
+    is. The coordinates of the nodes and the bounds are those of the model
+    either way.
     """
     builder = GlbBuilder(
         generator=generator,
         root_name=root_name,
         length_unit_to_m=0.001,
-        up_axis="z",
+        up_axis=up_axis,
         root_extras=root_extras,
     )
     materials: dict[Rgba, int] = {FACE_COLOR: builder.add_material("faces", FACE_COLOR)}

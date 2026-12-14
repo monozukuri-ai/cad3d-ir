@@ -42,6 +42,15 @@ glb = read(package.visualizations[0].resource_id)
 shown, count = show_pictures(glb, package, read)  # read(resource_id) -> bytes
 ```
 
+A design that is modelled Y up is shown the way Fusion shows it: the root of
+the GLB does not turn it (`extras.cad3d_ir.source_up_axis` is `y`), where the
+root of a Z-up design turns it to the Y up of glTF. The coordinates are those
+of the design either way: in the package, in the GLB below its root, in the
+BREP resources and in the STEP file. `statistics["up_axis"]` and
+`FusionSource.up_axis` tell which case applies; `up_direction` and
+`front_direction` give the directions the design stores. A design with other
+directions, and one whose directions are not read, counts as Z up.
+
 What the adapter does not do:
 
 - It reads the bodies the design stores for its current state. Nothing is
@@ -170,8 +179,9 @@ built.
 | `FUSION_READ_FAILED` | The archive could not be read (error) |
 
 `statistics` carries the source format (`f3d` or `f3z`), buildf3d's status of
-the design, counts of documents, components, shown instances and hidden
-occurrences, body counts by outcome (`bodies_shown`; of those
+the design, which way is up (`up_axis`, with `up_direction` and
+`front_direction` as the design stores them), counts of documents, components,
+shown instances and hidden occurrences, body counts by outcome (`bodies_shown`; of those
 `bodies_converted` solids, `bodies_sheet` and `bodies_faces_only`; and
 `bodies_unsupported`, `bodies_failed`, `bodies_skipped`, `bodies_missing`),
 `missing_faces`, the reasons by converter code (`unsupported_reasons`,

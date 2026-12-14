@@ -59,7 +59,7 @@ from cad3d_ir_inventor.errors import (
 )
 
 ADAPTER_NAME = "cad3d-ir-inventor"
-ADAPTER_VERSION = "0.1.0"
+ADAPTER_VERSION = "0.1.2"
 SOURCE_FORMAT = "ipt"
 BREP_MEDIA_TYPE = "application/vnd.opencascade.brep"
 BREP_ENCODING = "occt-brep-ascii-v1"
