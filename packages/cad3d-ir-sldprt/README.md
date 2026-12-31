@@ -115,6 +115,41 @@ STEP exported from it land in the same place. In an assembly every drawn
 instance is a node with its occurrence id in `extras.id`; a sub-assembly is a
 node without a mesh or a matrix that holds the nodes under it.
 
+## Stored bodies
+
+A part saved without display data still carries its bodies as Parasolid
+transmit streams: the partition of each configuration
+(`Contents/Config-<n>-Partition`, the bodies as last rebuilt) and the bodies
+that single features own (`Config-<n>-FeatureBodies/LocalBodies`, an imported
+shape for example, as it was before later features changed it).
+`read_stored_body_streams` returns them as bytes. It decodes nothing of the
+B-Rep; a Parasolid reader such as `cad3d-ir-parasolid` takes a stream as a
+binary transmit file.
+
+```python
+from pathlib import Path
+
+from cad3d_ir_sldprt import read_stored_body_streams, stored_body_candidates
+
+streams = read_stored_body_streams(Path("bracket.SLDPRT"))
+for stream in stored_body_candidates(streams):  # partitions first, no deltas
+    print(stream.origin, stream.configuration, stream.kind, stream.schema)
+    Path(f"body-{stream.origin}-{stream.configuration}-{stream.block}.x_b").write_bytes(
+        stream.data
+    )
+```
+
+Each stream sits in a block: a length, a 16-byte signature, one or more
+parts (the inflated length, the length of a zlib member, the member) and a
+trailer. The parts, inflated and joined, are the stream; a large body is cut
+into parts of at most 1 MiB. A block is taken only when its lengths agree,
+every member inflates to its stated length and the joined stream starts with
+`PS\0\0`. `StoredBodyStream.kind` is `partition`, `deltas`
+(no bodies) or `bodies`, from the description in the transmit header. Which
+configuration is active and which bodies SOLIDWORKS hides are not read.
+`max_bytes` (256 MiB by default) bounds what is inflated for one part, the
+blocks that are then left out included; a block past it is left out.
+
 ## Options
 
 `ImportOptions` (core): `include_visualization_mesh` writes the GLB (without
@@ -167,7 +202,11 @@ Other `display.*` diagnostics from sldkit are passed through as
 
 - Modern-container parts (SOLIDWORKS 2015 and later) and OLE2 parts whose
   display stream uses the `__ZLB` encoding yield meshes. OLE2 parts with the
-  older `__Zip` encoding yield the preview image and metadata only.
+  older `__Zip` encoding yield the preview image and metadata only. The
+  importer does not build geometry from the stored Parasolid bodies; it
+  returns their streams (see Stored bodies). Parts of the `__Zip` generation
+  keep their bodies in `Contents/Config-<n>-Body`, in that older encoding;
+  those are not returned.
 - Drawings (`.SLDDRW`) are rejected. `DisplayLists` assemblies (saved before
   SOLIDWORKS 2023) are placed at every nesting level from their instance
   records; without the component tree (some older files carry none) hidden

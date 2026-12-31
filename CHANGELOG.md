@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### cad3d-ir-sldprt 0.4.4
+
+- `read_stored_body_streams(path)` returns the Parasolid transmit streams a
+  SOLIDWORKS part stores: the partition of each configuration
+  (`Contents/Config-<n>-Partition`) and the bodies owned by single features
+  (`Config-<n>-FeatureBodies/LocalBodies`), from modern and OLE2 containers.
+  A part saved without display data can be shown from them by a Parasolid
+  reader. The streams are returned as stored, as `StoredBodyStream` (origin,
+  configuration, block, kind `partition` / `deltas` / `bodies`, schema token,
+  bytes); `stored_body_candidates` keeps the ones that hold bodies,
+  partitions first. Nothing of the B-Rep is decoded and the importer is
+  unchanged. OLE2 parts of the older `__Zip` generation keep their bodies in
+  `Contents/Config-<n>-Body`, which is not read.
+
 ### cad3d-ir-fusion 0.1.4
 
 - A design that is modelled Y up is shown the way Fusion shows it. The root of

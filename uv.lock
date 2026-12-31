@@ -266,7 +266,7 @@ dev = [
 
 [[package]]
 name = "cad3d-ir-sldprt"
-version = "0.4.3"
+version = "0.4.4"
 source = { editable = "packages/cad3d-ir-sldprt" }
 dependencies = [
     { name = "cad3d-ir" },

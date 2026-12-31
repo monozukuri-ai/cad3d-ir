@@ -15,6 +15,11 @@ from cad3d_ir_sldprt.importer import (
     solidworks_year_estimate,
 )
 from cad3d_ir_sldprt.preview import PreviewImage, preview_image
+from cad3d_ir_sldprt.stored_bodies import (
+    StoredBodyStream,
+    read_stored_body_streams,
+    stored_body_candidates,
+)
 
 __version__ = ADAPTER_VERSION
 
@@ -25,11 +30,14 @@ __all__ = [
     "SldprtImporter",
     "SldprtReadError",
     "SldprtSource",
+    "StoredBodyStream",
     "UnsupportedDocumentKindError",
     "UnsupportedIRVersionError",
     "__version__",
     "build_display_glb",
     "preview_image",
     "read_source",
+    "read_stored_body_streams",
     "solidworks_year_estimate",
+    "stored_body_candidates",
 ]

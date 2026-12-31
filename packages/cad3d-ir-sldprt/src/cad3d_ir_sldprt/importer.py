@@ -7,6 +7,8 @@ version, configuration names, custom properties, the saved preview image)
 comes from sldkit's bounded metadata parse. Documents without display data,
 typically parts saved before SOLIDWORKS 2015 in the older ``__Zip`` encoding,
 still yield a package with metadata and, when present, the preview image.
+The bodies such a part stores as Parasolid transmit streams are returned,
+undecoded, by ``cad3d_ir_sldprt.stored_bodies``.
 """
 
 from __future__ import annotations
@@ -69,7 +71,7 @@ from cad3d_ir_sldprt.errors import (
 from cad3d_ir_sldprt.preview import PreviewImage, preview_image
 
 ADAPTER_NAME = "cad3d-ir-sldprt"
-ADAPTER_VERSION = "0.4.3"
+ADAPTER_VERSION = "0.4.4"
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 # A component instance is named ``<component>-<instance number>``.
