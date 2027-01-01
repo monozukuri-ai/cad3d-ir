@@ -71,7 +71,7 @@ from cad3d_ir_sldprt.errors import (
 from cad3d_ir_sldprt.preview import PreviewImage, preview_image
 
 ADAPTER_NAME = "cad3d-ir-sldprt"
-ADAPTER_VERSION = "0.4.4"
+ADAPTER_VERSION = "0.4.5"
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 # A component instance is named ``<component>-<instance number>``.

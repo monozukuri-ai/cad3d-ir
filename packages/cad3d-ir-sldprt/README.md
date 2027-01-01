@@ -198,6 +198,39 @@ Other `display.*` diagnostics from sldkit are passed through as
 `SLDPRT_DISPLAY_<CODE>` with sldkit's severity and the original code in
 `details.sldkit_code`.
 
+## Sketches
+
+A part that holds no body (a layout, a profile to cut, a traced picture) has
+no display data and no stored body, but its sketches are in the file.
+`read_sketches` returns the lines, arcs and circles of each sketch, in
+millimetres in the plane of that sketch.
+
+```python
+from pathlib import Path
+
+from cad3d_ir_sldprt import read_sketches
+
+scan = read_sketches(Path("profile.SLDPRT"))
+for sketch in scan.sketches:
+    for line in sketch.lines:
+        print("line", line.start, line.end, line.construction)
+    for arc in sketch.arcs:  # circle: arc.circle, direction: arc.clockwise
+        print("arc", arc.center, arc.radius, arc.start, arc.end)
+    print("not read:", sketch.unread_curves)
+print("sketches left out:", scan.rejected, scan.reasons, "| unread:", scan.unread)
+```
+
+A sketch is returned only when its tables are confirmed (the points name the
+curves that end at them, an arc's ends are at one radius, every position
+exists); a sketch that fails is counted in `rejected`, never returned in
+part. The reader covers sketches written by SOLIDWORKS 2015 and later. It
+does not read the plane a sketch lies on (two sketches cannot be placed
+against each other), 3D sketches, sketch pictures, ellipses, splines and
+text; curves it leaves out of a returned sketch are counted in
+`unread_curves`. When a part has several configurations the sketches are
+those of the first (`SketchScan.configurations` tells how many there are).
+`SketchScan.pictures` is the number of pictures pasted into sketches.
+
 ## Current boundary
 
 - Modern-container parts (SOLIDWORKS 2015 and later) and OLE2 parts whose

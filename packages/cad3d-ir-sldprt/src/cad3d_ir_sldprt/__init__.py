@@ -15,6 +15,14 @@ from cad3d_ir_sldprt.importer import (
     solidworks_year_estimate,
 )
 from cad3d_ir_sldprt.preview import PreviewImage, preview_image
+from cad3d_ir_sldprt.sketches import (
+    Sketch,
+    SketchArc,
+    SketchLine,
+    SketchScan,
+    read_sketches,
+    scan_sketch_records,
+)
 from cad3d_ir_sldprt.stored_bodies import (
     StoredBodyStream,
     read_stored_body_streams,
@@ -26,6 +34,10 @@ __version__ = ADAPTER_VERSION
 __all__ = [
     "DisplayGlb",
     "PreviewImage",
+    "Sketch",
+    "SketchArc",
+    "SketchLine",
+    "SketchScan",
     "SldprtImportError",
     "SldprtImporter",
     "SldprtReadError",
@@ -36,8 +48,10 @@ __all__ = [
     "__version__",
     "build_display_glb",
     "preview_image",
+    "read_sketches",
     "read_source",
     "read_stored_body_streams",
+    "scan_sketch_records",
     "solidworks_year_estimate",
     "stored_body_candidates",
 ]

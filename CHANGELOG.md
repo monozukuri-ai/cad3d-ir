@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### cad3d-ir-sldprt 0.4.5
+
+- `read_sketches(path)` returns the lines, arcs and circles of the sketches of
+  a SOLIDWORKS part (SOLIDWORKS 2015 and later), in millimetres in the plane
+  of each sketch, as `SketchScan` (`sketches`, each a `Sketch` of `SketchLine`
+  and `SketchArc`). A part that holds no body can be shown from them.
+  Construction geometry is marked. `scan_sketch_records(data)` does the same
+  for a decompressed feature stream.
+- A sketch is returned only when its tables are confirmed: every curve ends at
+  points that exist, the points name the curve that ends there, an arc's ends
+  are at one radius, and no record of another generation lies in between.
+  Sketches that fail are counted in `rejected` with the reason, never
+  returned in part. Curves in layouts that are not read (ellipses, splines,
+  text, curves tied to other geometry) are counted in `Sketch.unread_curves`;
+  sketches that hold only such curves, in `SketchScan.unread`.
+- Not read: the plane a sketch lies on, 3D sketches, pictures pasted into
+  sketches (their number is `SketchScan.pictures`), and sketches written
+  before SOLIDWORKS 2015. The importer is unchanged.
+
 ### cad3d-ir-sldprt 0.4.4
 
 - `read_stored_body_streams(path)` returns the Parasolid transmit streams a
